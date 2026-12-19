@@ -31,6 +31,7 @@ import io_pdf
 import layout
 import merge_split
 import outline
+import pages_panel
 import ocr
 import pagecache
 import recent
@@ -111,12 +112,16 @@ _FILE_PDF_ONLY_LABELS = [
     "Encrypt...", "Sign (self-signed test cert)...",
 ]
 _EDIT_PDF_ONLY_LABELS = [
-    "Organize pages...",
+    "Undo page change",
     "Redact (drag a region)", "Apply pending redactions + Save As...",
     "Highlight (drag)", "Rectangle (drag)", "Freetext note (click)",
     "Stamp: Approved (click)", "Fill form field (click)",
     "Edit Text (locked, click)...",
 ]
+
+
+# Space between pages in the continuous view; the page number is drawn in it.
+_PAGE_GAP = 24
 
 
 class SlateApp:
@@ -267,6 +272,7 @@ class SlateApp:
         self._doc_view_built = False
         self.home_frame = None
         self.toc_visible = tk.BooleanVar(value=_saved["toc_visible"])
+        self.panel_tab = tk.StringVar(value=_saved["panel_tab"])
         self.check_updates_on_start_var = tk.BooleanVar(value=self.check_updates_on_start)
         # Display-only -- main() already decided bind-or-handoff for
         # THIS process before this object even exists; toggling here
@@ -870,7 +876,7 @@ class SlateApp:
         editm.add_separator()
         editm.add_command(label="Fill form field (click)", command=lambda: self._set_mode("forms"))
         editm.add_separator()
-        editm.add_command(label="Organize pages...", command=self.do_organize_pages)
+        editm.add_command(label="Undo page change", command=self.undo_page_change, accelerator="Ctrl+Z (page panel)")
         editm.add_separator()
         editm.add_command(
             label="Edit Text (locked, click)...", command=self._start_textedit_mode
@@ -881,7 +887,7 @@ class SlateApp:
 
         viewm = tk.Menu(menubar, tearoff=0)
         viewm.add_checkbutton(
-            label="Table of Contents",
+            label="Side panel",
             variable=self.toc_visible,
             command=self._toggle_toc_panel,
             accelerator="Ctrl+B",
@@ -1521,7 +1527,7 @@ class SlateApp:
         for text, variable, cmd, pad in (
             ("Colorize pages to theme (F4)", self.colorize_pages_var, self._on_colorize_toggle, (6, 2)),
             ("Crop to Content", self.crop_to_content_var, self._on_crop_toggle, (2, 2)),
-            ("Show Table of Contents (Ctrl+B)", self.toc_visible, self._toggle_toc_panel, (2, 2)),
+            ("Show Side Panel (Ctrl+B)", self.toc_visible, self._toggle_toc_panel, (2, 2)),
             ("Check for updates on start", self.check_updates_on_start_var, self._on_check_updates_toggle, (2, 2)),
             ("Single instance (opened files share one window, applies next launch)", self.single_instance_var, self._on_single_instance_toggle, (2, 6)),
         ):
@@ -2659,7 +2665,7 @@ class SlateApp:
         # convention as the Settings dialog's own toggle buttons, so it
         # repaints correctly on a live theme switch.
         toc_toggle_btn = tk.Checkbutton(
-            toolbar_left, text="TOC", variable=self.toc_visible,
+            toolbar_left, text="Panel", variable=self.toc_visible,
             command=self._toggle_toc_panel,
             selectcolor=theme.get_palette(self.theme_name.get())["select_bg"],
             indicatoron=False, relief=tk.RAISED, padx=6, pady=2,
@@ -2742,13 +2748,36 @@ class SlateApp:
         content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self._content_frame = content
 
+        # Left panel: a Pages | Outline switch over two views. toc_frame
+        # stays the pane widget so show/hide (_toggle_toc_panel) is unchanged.
         self.toc_frame = tk.Frame(content, width=240)
-        self.toc_tree = ttk.Treeview(self.toc_frame, show="tree")
+        switch = tk.Frame(self.toc_frame)
+        switch.pack(side=tk.TOP, fill=tk.X, padx=6, pady=6)
+        for label, value in (("Pages", "pages"), ("Outline", "outline")):
+            rb = tk.Radiobutton(
+                switch, text=label, value=value, variable=self.panel_tab,
+                command=self._show_panel_tab, indicatoron=False, relief=tk.RAISED, padx=10, pady=3,
+                selectcolor=theme.get_palette(self.theme_name.get())["select_bg"],
+            )
+            rb.pack(side=tk.LEFT, expand=True, fill=tk.X)
+            self._wire_toggle_button_contrast(rb, self.panel_tab, value=value)
+        self.outline_frame = tk.Frame(self.toc_frame)
+        self.toc_tree = ttk.Treeview(self.outline_frame, show="tree")
         self.toc_tree.pack(fill=tk.BOTH, expand=True)
         self.toc_tree.bind("<<TreeviewSelect>>", self._on_toc_select)
         self.toc_generate_btn = tk.Button(
-            self.toc_frame, text="Generate bookmarks...", command=self.do_generate_bookmarks
+            self.outline_frame, text="Generate bookmarks...", command=self.do_generate_bookmarks
         )
+        self.pages_panel = pages_panel.PagesPanel(
+            self.toc_frame,
+            get_doc=lambda: self.doc,
+            get_palette=lambda: theme.get_palette(self.theme_name.get()),
+            on_goto=self._go_to_page,
+            on_move=self._panel_move,
+            on_action=self._panel_action,
+        )
+        self.pages_panel.canvas.bind("<Control-z>", lambda e: (self.undo_page_change(), "break")[1])
+        self._show_panel_tab()
         # not added to the PanedWindow by default -- toggled via
         # View > Table of Contents (content.add/.forget, see
         # _toggle_toc_panel -- PanedWindow's own show/hide, not pack)
@@ -2998,6 +3027,7 @@ class SlateApp:
         if page_num != self.viewer.page_num:
             self.viewer.goto(page_num)
             self.page_entry_var.set(str(self.viewer.page_num + 1))
+            self._sync_pages_panel()
         self._shift_window()
 
     def _set_view_mode(self):
@@ -3291,6 +3321,153 @@ class SlateApp:
                 self.toc_tree.move(item, parent, "end")
             stack.append((level, item))
 
+    # ------------------------------------------------------------------
+    # left panel: Pages | Outline, page operations
+    # ------------------------------------------------------------------
+    def _sync_pages_panel(self):
+        """Keep the thumbnail strip and the viewer's current-page marker on
+        the page the viewer is showing."""
+        if getattr(self, "pages_panel", None) is None or self.viewer is None:
+            return
+        name = self.theme_name.get()
+        if getattr(self, "_panel_theme", None) != name:
+            self._panel_theme = name
+            self.pages_panel.redraw()
+        self.pages_panel.set_current(self.viewer.page_num)
+        self._update_current_page_marker()
+
+    def _update_current_page_marker(self):
+        """Accent border on the current page in the continuous view."""
+        self.canvas.delete("curpage")
+        if not self.continuous_scroll or self._layout is None or self.viewer is None:
+            return
+        n = self.viewer.page_num
+        if not 0 <= n < len(self._layout.all_rects()):
+            return
+        _i, x0, y0, x1, y1 = self._layout.all_rects()[n]
+        accent = theme.get_palette(self.theme_name.get())["select_bg"]
+        self.canvas.create_line(
+            x0 - 1, y0 - 1, x1, y0 - 1, x1, y1, x0 - 1, y1, x0 - 1, y0 - 1,
+            fill=accent, width=3, tags=("curpage",),
+        )
+
+    def _show_panel_tab(self):
+        tab = self.panel_tab.get()
+        settings.save({"panel_tab": tab})
+        self.pages_panel.pack_forget()
+        self.outline_frame.pack_forget()
+        if tab == "outline":
+            self.outline_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        else:
+            self.pages_panel.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            self.pages_panel.reload()
+
+    _UNDO_LIMIT = 5
+    _UNDO_MAX_BYTES = 150_000_000
+
+    def _page_op_allowed(self) -> bool:
+        if self.doc is None or not self.doc.is_pdf:
+            return False
+        if self._pending_redactions:
+            return messagebox.askyesno(
+                "Marked redactions",
+                "Changing the pages clears the redaction marks you have made. Continue?",
+            )
+        return True
+
+    def _snapshot_for_undo(self):
+        """Keep the document as it was before a page change so Ctrl+Z can
+        restore it. Skipped for very large files to bound memory."""
+        tab = self._active_tab
+        data = self.doc.tobytes()
+        if len(data) > self._UNDO_MAX_BYTES:
+            return
+        stack = tab.undo_stack
+        stack.append(data)
+        del stack[: -self._UNDO_LIMIT]
+
+    def _after_page_change(self, select=()):
+        self._replace_doc(self.doc, keep_pending=False)
+        self._refresh_outline()
+        self.pages_panel.selected = set(select)
+        self.pages_panel.reload()
+        self._refresh_dirty_marks()
+
+    def _panel_move(self, pages, to_index, drop=None):
+        if not self._page_op_allowed():
+            self.pages_panel.reload()
+            return
+        self._snapshot_for_undo()
+        merge_split.move_pages(self.doc, pages, to_index)
+        self._after_page_change(range(to_index, to_index + len(pages)))
+
+    def _panel_action(self, name, pages):
+        if self.doc is None or not self.doc.is_pdf:
+            return
+        if name == "extract":
+            out = filedialog.asksaveasfilename(defaultextension=".pdf", title="Save extracted pages as")
+            if not out:
+                return
+            part = merge_split.extract_pages(self.doc, pages)
+            try:
+                io_pdf.safe_save(part, out)
+            finally:
+                part.close()
+            messagebox.showinfo("Extracted", f"Saved {len(pages)} page(s) to {out}")
+            return
+        if name == "delete":
+            if len(pages) >= self.doc.page_count:
+                messagebox.showerror("Delete", "A document cannot be left with no pages.")
+                return
+            if not messagebox.askyesno("Delete pages", f"Delete {len(pages)} page(s)? Ctrl+Z undoes this."):
+                return
+        if name == "insert":
+            path = filedialog.askopenfilename(
+                title="Insert pages from", filetypes=[("PDF files", "*.pdf")]
+            )
+            if not path:
+                return
+        if not self._page_op_allowed():
+            return
+        self._snapshot_for_undo()
+        if name == "rotate":
+            merge_split.rotate_pages(self.doc, pages, 90)
+            self._after_page_change(pages)
+        elif name == "delete":
+            merge_split.delete_pages(self.doc, pages)
+            self._after_page_change([min(pages[0], self.doc.page_count - 1)])
+        elif name == "blank":
+            at = pages[-1] + 1
+            ref = self.doc[pages[-1]].rect
+            self.doc.new_page(pno=at, width=ref.width, height=ref.height)
+            self._after_page_change([at])
+        elif name == "insert":
+            at = pages[-1] + 1
+            with fitz.open(path) as src:
+                merge_split.insert_pages(self.doc, src, at)
+                added = src.page_count
+            self._after_page_change(range(at, at + added))
+
+    def undo_page_change(self):
+        """Restore the document to just before the last page change (page
+        edits only). Restores in place so the file name and the open
+        document object stay the same."""
+        if self.doc is None or not self.doc.is_pdf:
+            return
+        stack = self._active_tab.undo_stack
+        if not stack:
+            return
+        data = stack.pop()
+        old_n = self.doc.page_count
+        with fitz.open("pdf", data) as snap:
+            self.doc.insert_pdf(snap)
+            self.doc.select(list(range(old_n, old_n + snap.page_count)))
+            try:
+                self.doc.set_toc(snap.get_toc())
+            except Exception:
+                pass
+        self._after_page_change([min(self.viewer.page_num, self.doc.page_count - 1)])
+
     def do_generate_bookmarks(self):
         """Suggest bookmarks from heading-like lines, show them, and add
         them only on confirmation. Never replaces an existing outline."""
@@ -3452,6 +3629,7 @@ class SlateApp:
 
         self.root.title(self._title())
         self._refresh_outline()
+        self.pages_panel.reload()
         self.render()
         self._update_pdf_only_menu_state()
 
@@ -3602,6 +3780,7 @@ class SlateApp:
             + (f"  ({pending_here} pending redaction)" if pending_here else "")
         )
         self.page_entry_var.set(str(self.viewer.page_num + 1))
+        self._sync_pages_panel()
         self.page_total_label.config(text=f"of {self.viewer.page_count}")
         if hasattr(self, "columns_entry_var"):
             self.columns_entry_var.set(str(self.num_columns))
@@ -3659,7 +3838,7 @@ class SlateApp:
             or self._layout.crop_rect != crop_rect
         )
         if need_new_layout:
-            self._layout = layout.PageLayout(self.doc, zoom, cols=cols, crop_rect=crop_rect)
+            self._layout = layout.PageLayout(self.doc, zoom, gap=_PAGE_GAP, cols=cols, crop_rect=crop_rect)
             self._layout_doc = self.doc
             self._page_cache.invalidate_all()
             self._last_window = set()
@@ -3819,7 +3998,7 @@ class SlateApp:
         # not a hard failure, so it doesn't reproduce every time.
         self.canvas.update_idletasks()
         viewport_w = self.canvas.winfo_width()
-        content_w = layout.PageLayout(self.doc, zoom, cols=cols, crop_rect=crop_rect).content_width
+        content_w = layout.PageLayout(self.doc, zoom, gap=_PAGE_GAP, cols=cols, crop_rect=crop_rect).content_width
         center_offset_x = max(0.0, (viewport_w - content_w) / 2) if viewport_w > 1 else 0.0
         need_new_layout = (
             self._layout is None or self._layout_doc is not self.doc
@@ -3829,7 +4008,7 @@ class SlateApp:
         )
         if need_new_layout:
             self._layout = layout.PageLayout(
-                self.doc, zoom, cols=cols, center_offset_x=center_offset_x, crop_rect=crop_rect
+                self.doc, zoom, gap=_PAGE_GAP, cols=cols, center_offset_x=center_offset_x, crop_rect=crop_rect
             )
             self._layout_doc = self.doc
             self._page_cache.invalidate_all()
@@ -3867,10 +4046,14 @@ class SlateApp:
             # one page can share a row) -- drawn once per row, at the
             # last (rightmost) page's own bottom edge, spanning the
             # full row width rather than just that one page's column.
+            self.canvas.create_text(
+                (x0 + x1) / 2, y1 + self._layout.gap / 2, text=str(page_num + 1),
+                fill=colors["fg"], font=("TkDefaultFont", 9), tags=("pagenum",),
+            )
             is_last_in_row = (idx + 1) % self._layout.cols == 0
             if is_last_in_row and idx < len(rects) - 1:
                 row_w, _total_h = self._layout.total_size
-                line_y = y1 + self._layout.gap / 2
+                line_y = y1 + self._layout.gap - 1
                 # Starts at center_offset_x, not 0 -- with centering
                 # active, x=0 is empty left margin, not the real page
                 # edge; the line would otherwise bleed through that dead
@@ -3922,6 +4105,7 @@ class SlateApp:
             self._draw_real_page(page_num, x0, y0)
         self._page_cache.set_window(new_window)
         self._last_window = new_window
+        self.canvas.tag_raise("curpage")
 
     def _draw_search_highlights_for_page(self, page_num, ox, oy):
         """Canvas-only overlay, not real annotations -- cleared and
@@ -4289,7 +4473,7 @@ class SlateApp:
         viewport_w = self.canvas.winfo_width()
         if viewport_w > 1:
             cols = self.num_columns
-            gap = 2  # matches layout.PageLayout's own default gap= exactly
+            gap = _PAGE_GAP  # matches the gap= every continuous PageLayout is built with
             per_page_w = (viewport_w - gap * (cols - 1)) / cols
             # Without this, Fit Width always measures the FULL native
             # page width even with crop on, so the margin space crop
@@ -4764,121 +4948,6 @@ class SlateApp:
             "Redacted", f"Saved redacted copy to {out}\n\nChecks passed:\n- " + "\n- ".join(checks)
         )
         self._open_document(out)
-
-    def do_organize_pages(self):
-        """Edit > Organize pages...: move, rotate, delete, insert and extract
-        pages of the open document. Changes apply to the open document
-        immediately (marked * until saved); closing without saving discards
-        them. Marked redactions are keyed by page number, so they are
-        dropped on the first change, after asking."""
-        if not self._require_doc():
-            return
-        top = tk.Toplevel(self.root)
-        top.title("Organize pages")
-        top.transient(self.root)
-        listbox = tk.Listbox(top, selectmode=tk.EXTENDED, width=34, height=16, exportselection=False)
-        listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=8, pady=8)
-        side = tk.Frame(top)
-        side.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), pady=8)
-
-        def refill(select=()):
-            listbox.delete(0, tk.END)
-            for i in range(self.doc.page_count):
-                rot = self.doc[i].rotation
-                listbox.insert(tk.END, f"Page {i + 1}" + (f"  (rotated {rot})" if rot else ""))
-            for i in select:
-                if 0 <= i < self.doc.page_count:
-                    listbox.selection_set(i)
-            if select:
-                listbox.see(min(select))
-
-        def selected():
-            return list(listbox.curselection())
-
-        def changed(select=()):
-            self._replace_doc(self.doc, keep_pending=False)
-            refill(select)
-
-        def guard():
-            if not self._pending_redactions:
-                return True
-            return messagebox.askyesno(
-                "Marked redactions",
-                "Changing the page order clears the redaction marks you have made. Continue?",
-                parent=top,
-            )
-
-        def move(delta):
-            sel = selected()
-            if not sel or not guard():
-                return
-            rest = self.doc.page_count - len(sel)
-            target = max(0, min(sel[0] + delta, rest))
-            merge_split.move_pages(self.doc, sel, target)
-            changed(range(target, target + len(sel)))
-
-        def rotate():
-            sel = selected()
-            if not sel:
-                return
-            merge_split.rotate_pages(self.doc, sel, 90)
-            changed(sel)
-
-        def delete():
-            sel = selected()
-            if not sel or not guard():
-                return
-            if len(sel) >= self.doc.page_count:
-                messagebox.showerror("Delete", "A document cannot be left with no pages.", parent=top)
-                return
-            if not messagebox.askyesno(
-                "Delete pages", f"Delete {len(sel)} page(s)?", parent=top
-            ):
-                return
-            merge_split.delete_pages(self.doc, sel)
-            changed()
-
-        def insert():
-            path = filedialog.askopenfilename(
-                parent=top, title="Insert pages from", filetypes=[("PDF files", "*.pdf")]
-            )
-            if not path or not guard():
-                return
-            sel = selected()
-            at = sel[-1] + 1 if sel else self.doc.page_count
-            with fitz.open(path) as src:
-                merge_split.insert_pages(self.doc, src, at)
-                added = src.page_count
-            changed(range(at, at + added))
-
-        def extract():
-            sel = selected()
-            if not sel:
-                return
-            out = filedialog.asksaveasfilename(
-                parent=top, defaultextension=".pdf", title="Save extracted pages as"
-            )
-            if not out:
-                return
-            part = merge_split.extract_pages(self.doc, sel)
-            try:
-                io_pdf.safe_save(part, out)
-            finally:
-                part.close()
-            messagebox.showinfo("Extracted", f"Saved {len(sel)} page(s) to {out}", parent=top)
-
-        for label, cmd in (
-            ("Move up", lambda: move(-1)),
-            ("Move down", lambda: move(1)),
-            ("Rotate 90", rotate),
-            ("Delete", delete),
-            ("Insert from file...", insert),
-            ("Extract...", extract),
-            ("Close", top.destroy),
-        ):
-            tk.Button(side, text=label, width=18, command=cmd).pack(pady=2)
-        refill()
-        self._paint_widget(top, theme.get_palette(self.theme_name.get()))
 
     def do_merge(self):
         paths = filedialog.askopenfilenames(filetypes=[("PDF files", "*.pdf")])

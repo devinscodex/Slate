@@ -22,4 +22,5 @@ class Tab:
         self.page = doc[0]
         self.mode = "view"
         self.pending_redactions = []  # [(page_num, fitz.Rect), ...]
+        self.undo_stack = []  # document bytes before each page change
         self.search_state = search.SearchState()

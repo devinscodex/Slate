@@ -3241,7 +3241,7 @@ def test_fit_width_divides_viewport_across_columns_in_side_by_side(tmp_path):
 
         app.canvas.update_idletasks()
         viewport_w = app.canvas.winfo_width()
-        expected_zoom = app.viewer.fit_width((viewport_w - 2) / 2)  # gap=2, cols=2
+        expected_zoom = app.viewer.fit_width((viewport_w - slate._PAGE_GAP) / 2)  # cols=2
 
         assert two_col_zoom == expected_zoom
         # Real regression guard, not just "some number computed": half
@@ -3725,7 +3725,7 @@ def test_settings_toggle_buttons_use_each_themes_own_accent_not_one_fixed_color(
                 return None
             return walk(top)
 
-        toc_btn = find("Show Table of Contents (Ctrl+B)")
+        toc_btn = find("Show Side Panel (Ctrl+B)")
         assert toc_btn.cget("selectcolor") == theme.THEMES["slate_dark"]["select_bg"]
     finally:
         app.doc.close()
@@ -3942,7 +3942,7 @@ def test_display_group_selectcolor_follows_a_live_theme_switch(tmp_path):
             return walk(top)
 
         colorize_btn = find("Colorize pages to theme (F4)")
-        toc_btn = find("Show Table of Contents (Ctrl+B)")
+        toc_btn = find("Show Side Panel (Ctrl+B)")
         assert colorize_btn.cget("selectcolor") == theme.THEMES["martin_dark"]["select_bg"]
 
         # Switch theme in the SAME still-open dialog -- the real scenario.
@@ -4406,6 +4406,76 @@ def test_print_is_a_noop_off_windows(tmp_path, monkeypatch):
         app.do_print()
         assert calls == []
         assert shown == ["Print"]
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def _page_texts(doc):
+    return [p.get_text().strip() for p in doc]
+
+
+def _make_labeled_app(tmp_path, n=5):
+    import fitz
+    path = str(tmp_path / "labeled.pdf")
+    d = fitz.open()
+    for i in range(n):
+        d.new_page().insert_text((72, 72), f"page-{i}")
+    d.save(path)
+    d.close()
+    return _make_app(tmp_path, path)
+
+
+def test_panel_move_delete_rotate_and_undo(tmp_path, monkeypatch):
+    monkeypatch.setattr(slate.messagebox, "askyesno", lambda *a, **k: True)
+    root, app = _make_labeled_app(tmp_path)
+    try:
+        assert _page_texts(app.doc) == [f"page-{i}" for i in range(5)]
+        app._panel_move([0], 3)  # page-0 lands after page-3
+        assert _page_texts(app.doc) == ["page-1", "page-2", "page-3", "page-0", "page-4"]
+        assert app._doc_dirty(app.doc)
+        app._panel_action("delete", [1])
+        assert _page_texts(app.doc) == ["page-1", "page-3", "page-0", "page-4"]
+        app._panel_action("rotate", [0])
+        assert app.doc[0].rotation == 90
+        app._panel_action("blank", [0])
+        assert app.doc.page_count == 5 and _page_texts(app.doc)[1] == ""
+        for _ in range(4):
+            app.undo_page_change()
+        assert _page_texts(app.doc) == [f"page-{i}" for i in range(5)]
+        assert app.doc[0].rotation == 0
+        assert app.doc.name  # still the same file-backed document
+        app.undo_page_change()  # nothing left: no error
+        assert app.doc.page_count == 5
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_panel_follows_viewer_page_and_goto_from_thumbnail(tmp_path):
+    root, app = _make_labeled_app(tmp_path)
+    try:
+        app.panel_tab.set("pages")
+        app._show_panel_tab()
+        app._go_to_page(3)
+        assert app.pages_panel.current == 3
+        app.pages_panel._on_goto(1)
+        assert app.viewer.page_num == 1
+        assert app.pages_panel.tops and len(app.pages_panel.tops) == 5
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_panel_blocks_reorder_when_redactions_pending_and_declined(tmp_path, monkeypatch):
+    monkeypatch.setattr(slate.messagebox, "askyesno", lambda *a, **k: False)
+    root, app = _make_labeled_app(tmp_path)
+    try:
+        import fitz
+        app._pending_redactions.append((0, fitz.Rect(0, 0, 10, 10)))
+        app._panel_move([0], 3)
+        assert _page_texts(app.doc) == [f"page-{i}" for i in range(5)]
+        assert app._pending_redactions
     finally:
         app.doc.close()
         root.destroy()
