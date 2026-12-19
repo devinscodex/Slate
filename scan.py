@@ -34,6 +34,14 @@ def _luhn_ok(digits: str) -> bool:
     return checksum % 10 == 0
 
 
+def _aba_ok(digits: str) -> bool:
+    """ABA routing checksum: 3(d1+d4+d7) + 7(d2+d5+d8) + (d3+d6+d9) = 0 mod 10."""
+    if len(digits) != 9 or not digits.isdigit():
+        return False
+    d = [int(c) for c in digits]
+    return (3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + (d[2] + d[5] + d[8])) % 10 == 0
+
+
 def _next_nonblank(lines, start, window=4):
     """PDF text extraction often puts a label and its value on SEPARATE
     lines (e.g. 'Account Number:' / blank / '9825039777', each its own
@@ -53,8 +61,7 @@ def scan_page_text(text: str):
     hits = []
     lines = text.splitlines()
     for idx, line in enumerate(lines):
-        if SSN.search(line):
-            m = SSN.search(line)
+        for m in SSN.finditer(line):
             hits.append((idx, "ssn", m.group(), line.strip()[:100]))
         for m in CARD_CANDIDATE.finditer(line):
             digits = re.sub(r"[ -]", "", m.group())
@@ -64,7 +71,8 @@ def scan_page_text(text: str):
             for j, cand in _next_nonblank(lines, idx + 1):
                 m = BARE_9_DIGIT.match(cand)
                 if m:
-                    hits.append((j, "routing-number", m.group(1), f"{line.strip()[:50]} -> {cand.strip()}"))
+                    note = "" if _aba_ok(m.group(1)) else " (checksum fails; may not be a routing number)"
+                    hits.append((j, "routing-number", m.group(1), f"{line.strip()[:50]} -> {cand.strip()}{note}"))
         if ACCOUNT_LABEL.search(line):
             for j, cand in _next_nonblank(lines, idx + 1):
                 m = BARE_ACCOUNT_DIGITS.match(cand)
@@ -75,8 +83,9 @@ def scan_page_text(text: str):
 
 def scan_document(doc: fitz.Document):
     """Returns a list of dicts: {page, kind, value, rect, context}.
-    `rect` is a fitz.Rect if the matched value could be located back on
-    the page (via search_for), else None -- callers (e.g. the UI's
+    `rects` lists every place the value was located on the page (via
+    search_for); `rect` is the first of them, or None when it could not
+    be located -- callers (e.g. the UI's
     "mark for redaction" action) should handle a missing rect instead
     of assuming one always exists. A page that extracts 0 characters
     is reported as its own {"page": n, "kind": "unscannable", ...} entry
@@ -97,14 +106,23 @@ def scan_document(doc: fitz.Document):
                 }
             )
             continue
+        # One hit per distinct (kind, value) on a page, carrying EVERY
+        # place the value appears; the same value on three lines is one
+        # finding with three rects, not three findings sharing one rect.
+        merged = {}
         for _lineidx, kind, value, context in scan_page_text(text):
-            rect = None
-            found = page.search_for(value)
-            if found:
-                rect = found[0]
-            results.append(
-                {"page": page_num, "kind": kind, "value": value, "rect": rect, "context": context}
-            )
+            if (kind, value) in merged:
+                continue
+            rects = list(page.search_for(value))
+            merged[(kind, value)] = {
+                "page": page_num,
+                "kind": kind,
+                "value": value,
+                "rect": rects[0] if rects else None,
+                "rects": rects,
+                "context": context,
+            }
+        results.extend(merged.values())
     return results
 
 

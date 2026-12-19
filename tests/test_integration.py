@@ -4316,18 +4316,20 @@ def test_mouse_wheel_scrolls_while_the_find_box_has_focus(tmp_path):
         root.destroy()
 
 
-def test_print_requires_confirmation_then_hands_off_to_os_print_verb(tmp_path, monkeypatch):
+def test_print_hands_off_to_os_print_verb_without_asking_when_clean(tmp_path, monkeypatch):
     """do_print must use self.doc.name (the real rendered file), not
     self.path -- the two differ for an HTML/image tab (see do_print's
-    own docstring)."""
+    own docstring). A clean document prints with no prompt."""
     root, app = _make_app(tmp_path)
     try:
         monkeypatch.setattr(slate.sys, "platform", "win32")
-        monkeypatch.setattr(slate.messagebox, "askyesno", lambda *a, **k: True)
+        asked = []
+        monkeypatch.setattr(slate.messagebox, "askyesno", lambda *a, **k: asked.append(a) or True)
         calls = []
         monkeypatch.setattr(slate.os, "startfile", lambda p, verb: calls.append((p, verb)), raising=False)
         app.do_print()
         assert calls == [(app.doc.name, "print")]
+        assert asked == []
     finally:
         app.doc.close()
         root.destroy()
@@ -4340,8 +4342,35 @@ def test_print_declining_confirmation_does_not_print(tmp_path, monkeypatch):
         monkeypatch.setattr(slate.messagebox, "askyesno", lambda *a, **k: False)
         calls = []
         monkeypatch.setattr(slate.os, "startfile", lambda p, verb: calls.append((p, verb)), raising=False)
+        app.doc[0].set_rotation(90)  # unsaved edit: now it must ask
         app.do_print()
         assert calls == []
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_page_organize_and_dirty_marks_on_window_title(tmp_path):
+    root, app = _make_app(tmp_path)
+    try:
+        assert not app._title().endswith("*")
+        app.doc[0].set_rotation(90)
+        app._refresh_dirty_marks()
+        assert app._title().endswith(" *")
+        assert " *" in app.tab_strip.tab(app._tab_frames[0], "text")
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_generate_bookmarks_button_shows_only_without_outline(tmp_path):
+    root, app = _make_app(tmp_path)
+    try:
+        app._refresh_outline()
+        assert app.toc_generate_btn.winfo_manager() == "pack"
+        app.doc.set_toc([[1, "Only", 1]])
+        app._refresh_outline()
+        assert app.toc_generate_btn.winfo_manager() == ""
     finally:
         app.doc.close()
         root.destroy()

@@ -65,6 +65,29 @@ Real, sourced bugs exist in `apply_redactions()` (PyMuPDF GitHub #3433,
 #2108, #3278 — over/under-redaction in certain content-stream layouts).
 The test harness must catch both directions, not just "is it gone."
 
+### Verification gate (`redact.redact_and_save`)
+
+The redacted file is checked before it is allowed to exist:
+
+1. Work on a copy of the open document (`doc.tobytes()`); a failure leaves
+   the open document untouched.
+2. Apply, strip metadata, `safe_save` to `<out>.slate-tmp`.
+3. Verify the temp file: no text left inside any redacted rect (PyMuPDF),
+   and none of the marked strings anywhere outside page content — Info,
+   XMP, outline titles, annotation text, form values, embedded files
+   (pikepdf object walk, a different engine from the one that wrote it).
+4. Pass: `os.replace` onto the output path. Fail: delete the temp file,
+   raise `RedactVerifyError`, write nothing.
+
+Output may not be the source file. Redact annotations already in the file
+that Slate did not create are dropped unless the user opts to apply them.
+
+`images=2` (blank pixels only) was measured to leave the marked pixels in
+the image data (179 of 179 marked pixels survived on a scanned page), so
+`FULL_REDACT_OPTIONS` stays `images=1` (remove the whole image) and the UI
+warns before applying where a marked area overlaps an image
+(`redact.images_under_regions`).
+
 ## Signing — sequencing constraint
 
 PDF signatures are append-only-incremental by design: signing must be the

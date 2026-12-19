@@ -135,3 +135,28 @@ def test_scan_directory_batch_mode(tmp_path):
     results = scan.scan_directory(str(tmp_path))
     assert "dirty.pdf" in results
     assert "clean.pdf" not in results  # only files with hits are reported
+
+
+def test_two_ssns_on_one_line_are_both_found():
+    doc = fitz.open()
+    _page_with_lines(doc, ["SSNs: 123-45-6789 and 987-65-4321"])
+    values = {h["value"] for h in scan.scan_document(doc) if h["kind"] == "ssn"}
+    assert values == {"123-45-6789", "987-65-4321"}
+
+
+def test_same_value_on_three_lines_is_one_hit_with_three_rects():
+    doc = fitz.open()
+    _page_with_lines(doc, ["SSN 123-45-6789", "again 123-45-6789", "third 123-45-6789"])
+    ssn = [h for h in scan.scan_document(doc) if h["kind"] == "ssn"]
+    assert len(ssn) == 1
+    assert len(ssn[0]["rects"]) == 3
+    assert ssn[0]["rect"] == ssn[0]["rects"][0]
+
+
+def test_aba_checksum():
+    assert scan._aba_ok("021000021")
+    assert not scan._aba_ok("123456789")
+    doc = fitz.open()
+    _page_with_lines(doc, ["Routing number:", "123456789"])
+    hit = [h for h in scan.scan_document(doc) if h["kind"] == "routing-number"][0]
+    assert "checksum fails" in hit["context"]

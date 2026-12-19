@@ -9,8 +9,10 @@ import math
 import os
 import platform
 import queue
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tkinter as tk
 import traceback
@@ -28,6 +30,7 @@ import gate
 import io_pdf
 import layout
 import merge_split
+import outline
 import ocr
 import pagecache
 import recent
@@ -108,6 +111,7 @@ _FILE_PDF_ONLY_LABELS = [
     "Encrypt...", "Sign (self-signed test cert)...",
 ]
 _EDIT_PDF_ONLY_LABELS = [
+    "Organize pages...",
     "Redact (drag a region)", "Apply pending redactions + Save As...",
     "Highlight (drag)", "Rectangle (drag)", "Freetext note (click)",
     "Stamp: Approved (click)", "Fill form field (click)",
@@ -865,6 +869,8 @@ class SlateApp:
         )
         editm.add_separator()
         editm.add_command(label="Fill form field (click)", command=lambda: self._set_mode("forms"))
+        editm.add_separator()
+        editm.add_command(label="Organize pages...", command=self.do_organize_pages)
         editm.add_separator()
         editm.add_command(
             label="Edit Text (locked, click)...", command=self._start_textedit_mode
@@ -2200,6 +2206,33 @@ class SlateApp:
                 label=label, command=lambda p=e["path"]: self._open_document(p)
             )
 
+    @staticmethod
+    def _doc_dirty(doc) -> bool:
+        """True when the document holds edits not yet saved to disk."""
+        return bool(doc is not None and doc.is_pdf and doc.is_dirty)
+
+    def _refresh_dirty_marks(self):
+        """Put a * on the window title and on every tab whose document has
+        unsaved edits."""
+        if self.doc is None:
+            return
+        self.root.title(self._title())
+        for tab, frame in zip(self._tabs, self._tab_frames):
+            mark = " *" if self._doc_dirty(tab.doc) else ""
+            self.tab_strip.tab(
+                frame, text=f"{os.path.basename(tab.path)}{mark}  {_TAB_CLOSE_GLYPH}"
+            )
+
+    def _confirm_discard(self, tabs) -> bool:
+        """Ask before dropping documents that have unsaved edits."""
+        dirty = [t for t in tabs if self._doc_dirty(t.doc)]
+        if not dirty:
+            return True
+        names = ", ".join(os.path.basename(t.path) for t in dirty)
+        return messagebox.askyesno(
+            "Unsaved changes", f"Unsaved changes in: {names}\n\nClose without saving?"
+        )
+
     def _title(self):
         if not self.path:
             return "Slate"
@@ -2219,7 +2252,8 @@ class SlateApp:
             and sign.is_signed(self.path)
             else ""
         )
-        return f"Slate — {os.path.basename(self.path)}{signed}"
+        dirty = " *" if self._doc_dirty(self.doc) else ""
+        return f"Slate — {os.path.basename(self.path)}{signed}{dirty}"
 
     def _cursor_for_mode(self, mode: str) -> str:
         """_on_pan_press/_on_pan_release swap to a "fleur" move cursor
@@ -2712,6 +2746,9 @@ class SlateApp:
         self.toc_tree = ttk.Treeview(self.toc_frame, show="tree")
         self.toc_tree.pack(fill=tk.BOTH, expand=True)
         self.toc_tree.bind("<<TreeviewSelect>>", self._on_toc_select)
+        self.toc_generate_btn = tk.Button(
+            self.toc_frame, text="Generate bookmarks...", command=self.do_generate_bookmarks
+        )
         # not added to the PanedWindow by default -- toggled via
         # View > Table of Contents (content.add/.forget, see
         # _toggle_toc_panel -- PanedWindow's own show/hide, not pack)
@@ -3235,13 +3272,16 @@ class SlateApp:
 
     def _refresh_outline(self):
         self.toc_tree.delete(*self.toc_tree.get_children())
-        outline = self.viewer.get_outline()
-        if not outline:
+        toc = self.viewer.get_outline()
+        if not toc:
             self.toc_tree.insert("", "end", text="(no table of contents)")
+            if self.doc is not None and self.doc.is_pdf:
+                self.toc_generate_btn.pack(side=tk.BOTTOM, pady=6)
             return
+        self.toc_generate_btn.pack_forget()
         # stack of (level, item_id) to attach children under the right parent
         stack = []
-        for level, title, page_num in outline:
+        for level, title, page_num in toc:
             item = self.toc_tree.insert(
                 "", "end", text=title, values=(page_num,), open=True
             )
@@ -3250,6 +3290,39 @@ class SlateApp:
             if parent:
                 self.toc_tree.move(item, parent, "end")
             stack.append((level, item))
+
+    def do_generate_bookmarks(self):
+        """Suggest bookmarks from heading-like lines, show them, and add
+        them only on confirmation. Never replaces an existing outline."""
+        if not self._require_doc() or self.doc.get_toc():
+            return
+        entries = outline.generate_outline(self.doc)
+        if not entries:
+            messagebox.showinfo(
+                "Generate bookmarks",
+                "No heading-like text found (larger than body text). Nothing to add.",
+            )
+            return
+        top = tk.Toplevel(self.root)
+        top.title("Generate bookmarks")
+        top.transient(self.root)
+        tk.Label(top, text=f"{len(entries)} bookmark(s) suggested:").pack(anchor="w", padx=8, pady=(8, 0))
+        box = tk.Listbox(top, width=60, height=16)
+        for level, title, page in entries:
+            box.insert(tk.END, f"{'    ' * (level - 1)}{title}   (p. {page})")
+        box.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+        def add():
+            self.doc.set_toc(entries)
+            top.destroy()
+            self._refresh_outline()
+            self._refresh_dirty_marks()
+
+        row = tk.Frame(top)
+        row.pack(pady=(0, 8))
+        tk.Button(row, text="Add to document", command=add).pack(side=tk.LEFT, padx=4)
+        tk.Button(row, text="Cancel", command=top.destroy).pack(side=tk.LEFT, padx=4)
+        self._paint_widget(top, theme.get_palette(self.theme_name.get()))
 
     def _on_toc_select(self, event=None):
         sel = self.toc_tree.selection()
@@ -3467,6 +3540,8 @@ class SlateApp:
             return "break"  # tab's being destroyed -- skip the default reselect
 
     def _close_tab_by_index(self, index):
+        if not self._confirm_discard([self._tabs[index]]):
+            return
         closing_tab = self._tabs.pop(index)
         closing_frame = self._tab_frames.pop(index)
         was_active = closing_tab is self._active_tab
@@ -3530,6 +3605,7 @@ class SlateApp:
         self.page_total_label.config(text=f"of {self.viewer.page_count}")
         if hasattr(self, "columns_entry_var"):
             self.columns_entry_var.set(str(self.num_columns))
+        self._refresh_dirty_marks()
 
     def _colorize_for_theme(self, img):
         # A raw invert only reads right for the plain built-in "dark"
@@ -4597,11 +4673,9 @@ class SlateApp:
         here, see save()'s own docstring on that original-vs-open-path
         split).
 
-        No dirty-tracking exists anywhere in this file to know whether
-        the in-memory doc has unsaved edits, so this can't reliably warn
-        only when it matters -- instead it always confirms, naming the
-        caveat plainly every time rather than silently printing a stale
-        file."""
+        The file on disk is what gets printed, so unsaved edits (shown
+        as * in the title) won't appear; confirm only when there are
+        some."""
         if not self._require_doc():
             return
         if sys.platform != "win32":
@@ -4610,10 +4684,10 @@ class SlateApp:
             )
             return
         target = self.doc.name
-        if not messagebox.askyesno(
+        if self._doc_dirty(self.doc) and not messagebox.askyesno(
             "Print",
-            f"This prints the last SAVED version of {os.path.basename(target)}. "
-            "Any changes made since the last Save won't appear. Continue?",
+            f"{os.path.basename(target)} has unsaved changes. This prints the last "
+            "SAVED version, without them. Continue?",
         ):
             return
         try:
@@ -4647,18 +4721,164 @@ class SlateApp:
         if not messagebox.askyesno(
             "Apply redactions?",
             f"This will permanently and irreversibly remove content in "
-            f"{len(self._pending_redactions)} marked region(s), and cannot be "
-            f"undone. A backup of the current file will be made first. Continue?",
+            f"{len(self._pending_redactions)} marked region(s) in a new copy. "
+            f"Your original file is not changed. Continue?",
+        ):
+            return
+        include_foreign = False
+        foreign = redact.foreign_redactions(self.doc)
+        if foreign:
+            include_foreign = messagebox.askyesno(
+                "Other redaction marks",
+                f"This file also contains {len(foreign)} redaction mark(s) that were "
+                f"not made in Slate. Apply them too?\n\nYes: apply all "
+                f"{len(self._pending_redactions) + len(foreign)}.\nNo: apply only yours.",
+            )
+        img_pages = redact.images_under_regions(self.doc, self._pending_redactions)
+        if img_pages and not messagebox.askyesno(
+            "Images will be removed",
+            "A marked area overlaps an image on page(s) "
+            + ", ".join(str(n) for n in img_pages)
+            + ". Redaction removes the whole image there, not only the marked part "
+            "(a scanned page loses its entire scan). Continue?",
         ):
             return
         out = filedialog.asksaveasfilename(defaultextension=".pdf", title="Save redacted copy as")
         if not out:
             return
-        io_pdf.backup_before_write(self.path)
-        redact.redact_and_save(self.doc, self._pending_redactions, out)
+        try:
+            checks = redact.redact_and_save(
+                self.doc, self._pending_redactions, out, include_foreign=include_foreign
+            )
+        except redact.RedactVerifyError as err:
+            messagebox.showerror(
+                "Redaction check failed",
+                "Not saved. Your open document is unchanged.\n\n- " + "\n- ".join(err.failures),
+            )
+            return
+        except (ValueError, OSError) as err:
+            messagebox.showerror("Redaction failed", f"Not saved: {err}")
+            return
         self._pending_redactions = []
-        messagebox.showinfo("Redacted", f"Saved redacted copy to {out}")
+        messagebox.showinfo(
+            "Redacted", f"Saved redacted copy to {out}\n\nChecks passed:\n- " + "\n- ".join(checks)
+        )
         self._open_document(out)
+
+    def do_organize_pages(self):
+        """Edit > Organize pages...: move, rotate, delete, insert and extract
+        pages of the open document. Changes apply to the open document
+        immediately (marked * until saved); closing without saving discards
+        them. Marked redactions are keyed by page number, so they are
+        dropped on the first change, after asking."""
+        if not self._require_doc():
+            return
+        top = tk.Toplevel(self.root)
+        top.title("Organize pages")
+        top.transient(self.root)
+        listbox = tk.Listbox(top, selectmode=tk.EXTENDED, width=34, height=16, exportselection=False)
+        listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=8, pady=8)
+        side = tk.Frame(top)
+        side.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), pady=8)
+
+        def refill(select=()):
+            listbox.delete(0, tk.END)
+            for i in range(self.doc.page_count):
+                rot = self.doc[i].rotation
+                listbox.insert(tk.END, f"Page {i + 1}" + (f"  (rotated {rot})" if rot else ""))
+            for i in select:
+                if 0 <= i < self.doc.page_count:
+                    listbox.selection_set(i)
+            if select:
+                listbox.see(min(select))
+
+        def selected():
+            return list(listbox.curselection())
+
+        def changed(select=()):
+            self._replace_doc(self.doc, keep_pending=False)
+            refill(select)
+
+        def guard():
+            if not self._pending_redactions:
+                return True
+            return messagebox.askyesno(
+                "Marked redactions",
+                "Changing the page order clears the redaction marks you have made. Continue?",
+                parent=top,
+            )
+
+        def move(delta):
+            sel = selected()
+            if not sel or not guard():
+                return
+            rest = self.doc.page_count - len(sel)
+            target = max(0, min(sel[0] + delta, rest))
+            merge_split.move_pages(self.doc, sel, target)
+            changed(range(target, target + len(sel)))
+
+        def rotate():
+            sel = selected()
+            if not sel:
+                return
+            merge_split.rotate_pages(self.doc, sel, 90)
+            changed(sel)
+
+        def delete():
+            sel = selected()
+            if not sel or not guard():
+                return
+            if len(sel) >= self.doc.page_count:
+                messagebox.showerror("Delete", "A document cannot be left with no pages.", parent=top)
+                return
+            if not messagebox.askyesno(
+                "Delete pages", f"Delete {len(sel)} page(s)?", parent=top
+            ):
+                return
+            merge_split.delete_pages(self.doc, sel)
+            changed()
+
+        def insert():
+            path = filedialog.askopenfilename(
+                parent=top, title="Insert pages from", filetypes=[("PDF files", "*.pdf")]
+            )
+            if not path or not guard():
+                return
+            sel = selected()
+            at = sel[-1] + 1 if sel else self.doc.page_count
+            with fitz.open(path) as src:
+                merge_split.insert_pages(self.doc, src, at)
+                added = src.page_count
+            changed(range(at, at + added))
+
+        def extract():
+            sel = selected()
+            if not sel:
+                return
+            out = filedialog.asksaveasfilename(
+                parent=top, defaultextension=".pdf", title="Save extracted pages as"
+            )
+            if not out:
+                return
+            part = merge_split.extract_pages(self.doc, sel)
+            try:
+                io_pdf.safe_save(part, out)
+            finally:
+                part.close()
+            messagebox.showinfo("Extracted", f"Saved {len(sel)} page(s) to {out}", parent=top)
+
+        for label, cmd in (
+            ("Move up", lambda: move(-1)),
+            ("Move down", lambda: move(1)),
+            ("Rotate 90", rotate),
+            ("Delete", delete),
+            ("Insert from file...", insert),
+            ("Extract...", extract),
+            ("Close", top.destroy),
+        ):
+            tk.Button(side, text=label, width=18, command=cmd).pack(pady=2)
+        refill()
+        self._paint_widget(top, theme.get_palette(self.theme_name.get()))
 
     def do_merge(self):
         paths = filedialog.askopenfilenames(filetypes=[("PDF files", "*.pdf")])
@@ -4694,7 +4914,8 @@ class SlateApp:
         lines = []
         if real_hits:
             for h in real_hits:
-                lines.append(f"page {h['page'] + 1}: [{h['kind']}] {h['context']}")
+                where = f"{len(h['rects'])} place(s)" if h["rects"] else "NOT LOCATED, mark by hand"
+                lines.append(f"page {h['page'] + 1}: [{h['kind']}] {h['context']}  ({where})")
         else:
             lines.append("Nothing sensitive-shaped found.")
         if unscannable_pages:
@@ -4711,19 +4932,35 @@ class SlateApp:
         text.config(state="disabled")
         text.pack(fill=tk.BOTH, expand=True)
 
-        markable = [h for h in real_hits if h["rect"] is not None]
-        if markable:
+        regions = [(h["page"], r) for h in real_hits for r in h["rects"]]
+        unlocated = [h for h in real_hits if not h["rects"]]
+        if unlocated:
+            tk.Label(
+                top, fg="#b00000",
+                text=f"{len(unlocated)} hit(s) could not be located and will not be marked.",
+            ).pack(pady=(6, 0))
+        if unscannable_pages and ocr.available():
+            def ocr_and_rescan():
+                top.destroy()
+                ocr.ocr_document(self.doc, unscannable_pages)
+                self.render()
+                self.do_scan_document()
+
+            tk.Button(
+                top, text=f"Run OCR on {len(unscannable_pages)} page(s) and re-scan",
+                command=ocr_and_rescan,
+            ).pack(pady=6)
+        if regions:
             def mark_all():
-                for h in markable:
-                    self._pending_redactions.append((h["page"], h["rect"]))
+                self._pending_redactions.extend(regions)
                 messagebox.showinfo(
-                    "Marked", f"{len(markable)} region(s) marked for redaction -- "
+                    "Marked", f"{len(regions)} region(s) marked for redaction -- "
                     "use Edit > Apply pending redactions to finish."
                 )
                 top.destroy()
                 self.render()
 
-            tk.Button(top, text=f"Mark all {len(markable)} hit(s) for redaction", command=mark_all).pack(
+            tk.Button(top, text=f"Mark all {len(regions)} location(s) for redaction", command=mark_all).pack(
                 pady=6
             )
 
@@ -4846,7 +5083,7 @@ class SlateApp:
         can never satisfy. Real bug hit live in test_integration.py:
         do_sign/do_encrypt originally tried safe_save(self.doc, self.path)
         directly and crashed with exactly that ValueError."""
-        snapshot = self.path + ".slate-snapshot.pdf"
+        snapshot = os.path.join(tempfile.mkdtemp(prefix="slate-"), "snapshot.pdf")
         io_pdf.safe_save(self.doc, snapshot)
         return snapshot
 
@@ -4863,7 +5100,10 @@ class SlateApp:
         if not out:
             return
         snapshot = self._snapshot_current_edits()
-        security.encrypt(snapshot, out, owner_password=owner_pw, user_password=user_pw)
+        try:
+            security.encrypt(snapshot, out, owner_password=owner_pw, user_password=user_pw)
+        finally:
+            shutil.rmtree(os.path.dirname(snapshot), ignore_errors=True)
         messagebox.showinfo("Encrypted", f"Saved encrypted copy to {out}")
 
     def do_sign(self):
@@ -4881,12 +5121,15 @@ class SlateApp:
         if not out:
             return
         snapshot = self._snapshot_current_edits()
-        key_path = self.path + ".slate-testkey.pem"
-        cert_path = self.path + ".slate-testcert.pem"
-        if not (os.path.exists(key_path) and os.path.exists(cert_path)):
+        work_dir = os.path.dirname(snapshot)
+        try:
+            key_path = os.path.join(work_dir, "testkey.pem")
+            cert_path = os.path.join(work_dir, "testcert.pem")
             sign.generate_self_signed_cert(key_path, cert_path)
-        signer = sign.load_signer(key_path, cert_path)
-        sign.sign(snapshot, out, signer)
+            signer = sign.load_signer(key_path, cert_path)
+            sign.sign(snapshot, out, signer)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
         results = sign.validate(out)
         ok = all(r.intact and r.valid for r in results)
         messagebox.showinfo(
@@ -4991,6 +5234,8 @@ def main():
         root.geometry(f"+{(screen_w - win_w) // 2}+{(screen_h - win_h) // 2}")
 
     def _on_close():
+        if not app._confirm_discard(app._tabs):
+            return
         # winfo_geometry() returns "WxHX+Y" in exactly the format
         # geometry() itself accepts -- a direct round-trip, no parsing.
         settings.save({"window_geometry": root.winfo_geometry()})
