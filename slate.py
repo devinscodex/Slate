@@ -25,6 +25,7 @@ from PIL import Image, ImageOps, ImageTk
 import annotate
 import convert
 import epubfix
+import flatbtn
 import forms
 import gate
 import io_pdf
@@ -58,6 +59,13 @@ _TAB_CLOSE_GLYPH = "×"  # visual hint only -- middle-click actually closes, see
 # value here (not re-themed live) is more robust than tracking every
 # radio/checkbutton through every theme switch.
 RADIO_SELECT_COLOR = "#4a9e3a"
+
+
+def _mix_hex(a: str, b: str, t: float) -> str:
+    """Colour t of the way from hex a to hex b."""
+    pa = [int(a.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    pb = [int(b.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(pa, pb))
 
 
 def _wcag_contrast_ratio(hex_a: str, hex_b: str) -> float:
@@ -498,6 +506,8 @@ class SlateApp:
         if self.doc is not None:
             self._page_cache.invalidate_all()
             self.render()
+            if getattr(self, "pages_panel", None) is not None:
+                self.pages_panel.reload()
 
     def _on_crop_toggle(self):
         # Same cache-bust discipline as _on_colorize_toggle -- crop is
@@ -545,12 +555,33 @@ class SlateApp:
         target = window if window is not None else self.root
         try:
             import ctypes
-            hwnd = ctypes.windll.user32.GetParent(target.winfo_id())
-            is_dark = theme.get_palette(self.theme_name.get())["is_dark"]
-            value = ctypes.c_int(1 if is_dark else 0)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, 20, ctypes.byref(value), ctypes.sizeof(value)
-            )
+            colors = theme.get_palette(self.theme_name.get())
+            dark = bool(colors["is_dark"])
+            user32, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
+            target.update_idletasks()
+            hwnd = user32.GetParent(target.winfo_id()) or target.winfo_id()
+
+            def set_attr(attr, value):
+                v = ctypes.c_int(value)
+                return dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+
+            # 20 = immersive dark mode (Windows 10 2004+ / 11); 19 on older
+            # Windows 10 builds.
+            if set_attr(20, 1 if dark else 0) != 0:
+                set_attr(19, 1 if dark else 0)
+
+            def colorref(hexval):  # COLORREF is 0x00BBGGRR
+                h = hexval.lstrip("#")
+                return int(h[4:6] + h[2:4] + h[0:2], 16)
+
+            # Windows 11 (build 22000+): caption, text and border colours
+            # that match the toolbar, so the title bar is part of the theme
+            # rather than a plain black/white strip. Older builds ignore these.
+            set_attr(35, colorref(colors["menubar_bg"]))
+            set_attr(36, colorref(colors["menubar_fg"]))
+            set_attr(34, colorref(colors["border"]))
+            # Nudge the non-client area to repaint with the new attributes.
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
         except Exception:
             pass
 
@@ -570,6 +601,13 @@ class SlateApp:
         self.root.configure(bg=colors["bg"])
         self._paint_widget(self.root, colors)
         self._apply_native_titlebar_theme()
+        if not getattr(self, "_titlebar_hooked", False):
+            self._titlebar_hooked = True
+            # The title bar can only be recoloured once the native window
+            # exists and is visible, so repeat after it maps.
+            self.root.bind("<Map>", lambda e: self.root.after(50, self._apply_native_titlebar_theme)
+                           if e.widget is self.root else None, add="+")
+            self.root.after(400, self._apply_native_titlebar_theme)
 
         style = ttk.Style()
         style.theme_use("clam")
@@ -603,6 +641,9 @@ class SlateApp:
         )
 
         self._apply_chrome_theme(colors)
+        self._refresh_flat_buttons()
+        if getattr(self, "pages_panel", None) is not None:
+            self.pages_panel.reload()
 
         if hasattr(self, "mode_label"):
             self._set_mode(self.mode)  # reassert redact's red badge over the generic pass
@@ -635,7 +676,11 @@ class SlateApp:
             # than a bare color-block, same as webUI's own bordered
             # toolbar/inputrow chrome.
             self.toolbar.configure(highlightthickness=1, highlightbackground=colors["border"], highlightcolor=colors["border"])
-        for scrollbar in (getattr(self, "_vscroll", None), getattr(self, "_hscroll", None)):
+        panel = getattr(self, "pages_panel", None)
+        for scrollbar in (
+            getattr(self, "_vscroll", None), getattr(self, "_hscroll", None),
+            getattr(panel, "vscroll", None),
+        ):
             if scrollbar is not None:
                 try:
                     scrollbar.configure(
@@ -644,6 +689,13 @@ class SlateApp:
                     )
                 except tk.TclError:
                     pass
+        for entry in (getattr(self, "page_entry", None), getattr(self, "columns_entry", None)):
+            if entry is not None:
+                entry.configure(
+                    bg=colors["entry_bg"], fg=colors["fg"], insertbackground=colors["fg"], bd=0,
+                    highlightthickness=1, highlightbackground=colors["border"],
+                    highlightcolor=colors["select_bg"],
+                )
         if getattr(self, "_corner_grip", None) is not None:
             self._draw_corner_grip(colors)
 
@@ -694,6 +746,8 @@ class SlateApp:
             cls = widget.winfo_class()
             if cls in ("Frame",):
                 widget.configure(bg=band_bg)
+            elif getattr(widget, "slate_flat", False):
+                widget.refresh()
             elif cls in ("Label", "Button"):
                 widget.configure(bg=band_bg, fg=band_fg)
         except tk.TclError:
@@ -704,6 +758,8 @@ class SlateApp:
     def _paint_widget(self, widget, colors):
         if widget is getattr(self, "mode_label", None):
             pass  # _set_mode owns this widget's colors, reasserted after the walk
+        elif getattr(widget, "slate_flat", False):
+            widget.refresh()
         elif getattr(widget, "slate_muted", False):
             widget.configure(bg=colors["bg"], fg=colors["muted_fg"])
         elif getattr(widget, "slate_fixed_bg", None):
@@ -2388,40 +2444,85 @@ class SlateApp:
                 pass  # no real scrollregion yet (e.g. nothing open) -- nothing to scroll
         self._autoscroll_after_id = self.root.after(30, self._autoscroll_tick)
 
+    def _flat_style(self, state):
+        """(bg, fg) for a FlatButton in the given state, from the live theme."""
+        c = theme.get_palette(self.theme_name.get())
+        base, fg = c["toolbar_bg"], c["toolbar_fg"]
+        if state == "selected":
+            sel = c["select_bg"]
+            on = c["bg"] if _wcag_contrast_ratio(c["bg"], sel) >= _wcag_contrast_ratio(c["fg"], sel) else c["fg"]
+            return sel, on
+        if state == "hover":
+            return _mix_hex(base, c["fg"], 0.14), fg
+        if state == "disabled":
+            return base, c["faint_fg"]
+        return base, fg
+
+    def _flat_button(self, master, text, **kw):
+        return flatbtn.FlatButton(master, text, self._flat_style, **kw)
+
+    def _refresh_flat_buttons(self, widget=None):
+        widget = widget or self.root
+        if getattr(widget, "slate_flat", False):
+            widget.refresh()
+        for child in widget.winfo_children():
+            self._refresh_flat_buttons(child)
+
+    _TOOL_MODES = {"view", "annotate:highlight", "annotate:freetext", "annotate:rect",
+                   "textedit", "forms", "annotate:stamp", "redact"}
+
     def _choose_tool(self, mode):
-        """Toolbar tool click: text editing keeps its passphrase gate."""
+        """Start a tool; text editing keeps its passphrase gate."""
         if mode == "textedit":
             self._start_textedit_mode()
         else:
             self._set_mode(mode)
         self.tool_var.set(self.mode if self.mode in self._TOOL_MODES else "")
 
-    _TOOL_MODES = {
-        "view", "annotate:highlight", "annotate:freetext", "annotate:rect",
-        "textedit", "forms", "annotate:stamp", "redact",
-    }
+    def _toggle_tool(self, mode):
+        """Toolbar click: starts the tool, or returns to reading when it is
+        already the active one."""
+        if self.mode == mode:
+            self._set_mode("view")
+        else:
+            self._choose_tool(mode)
 
-    def _show_pages_per_row_menu(self):
-        """Pages per row: Auto follows the window width; a number pins it."""
+    def _set_auto_columns(self):
+        self._columns_pinned = False
+        before = self.num_columns
+        self._apply_width_based_side_by_side()
+        if self.num_columns == before:
+            self.columns_entry_var.set(str(self.num_columns))
+
+    _WHEEL_ZOOM_STEP = 1.1
+    _ZOOM_MIN, _ZOOM_MAX = 0.25, 8.0
+
+    def _zoom_smooth(self, notches):
+        """Ctrl+wheel zoom: a multiplicative step per wheel notch (about
+        10%), coalesced so a fast spin renders once per ~25 ms rather than
+        once per event. In Auto columns the column count follows the new
+        zoom immediately."""
         if self.viewer is None:
             return
-        menu = tk.Menu(self.root, tearoff=0)
-        menu.add_command(label="Pages per row", state="disabled")
-        self._cols_choice = tk.StringVar(value="auto" if not self._columns_pinned else str(self.num_columns))
-        for label, value in (("Auto", "auto"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("6", "6")):
-            menu.add_radiobutton(
-                label=label, value=value, variable=self._cols_choice,
-                command=lambda v=value: self._set_pages_per_row(v),
-            )
-        menu.tk_popup(self.cols_btn.winfo_rootx(), self.cols_btn.winfo_rooty() + self.cols_btn.winfo_height())
+        z = self.viewer.zoom * (self._WHEEL_ZOOM_STEP ** notches)
+        self.viewer.zoom = max(self._ZOOM_MIN, min(self._ZOOM_MAX, z))
+        self.zoom_label.config(text=f"{round(self.viewer.zoom * 100)}%")
+        if getattr(self, "_zoom_after_id", None) is not None:
+            self.root.after_cancel(self._zoom_after_id)
+        self._zoom_after_id = self.root.after(25, self._finish_smooth_zoom)
 
-    def _set_pages_per_row(self, value):
-        if value == "auto":
-            self._columns_pinned = False
-            self._apply_width_based_side_by_side()
-        else:
-            self.columns_entry_var.set(value)
-            self._on_columns_entry()
+    def _finish_smooth_zoom(self):
+        self._zoom_after_id = None
+        if self.viewer is None or self.doc is None:
+            return
+        keep_page = self.viewer.page_num
+        before = self.num_columns
+        self._apply_width_based_side_by_side()  # no-op when columns are pinned
+        if self.num_columns == before:
+            self.render()
+        elif self.continuous_scroll:
+            self._scroll_to_page(keep_page)
+        settings.save({"zoom": self.viewer.zoom})
 
     def _show_more_menu(self):
         """Overflow menu: the document-level actions that don't earn a
@@ -2430,6 +2531,13 @@ class SlateApp:
         menu.add_checkbutton(
             label="Use dark pages", variable=self.colorize_pages_var, command=self._on_colorize_toggle
         )
+        menu.add_command(label="Auto columns (follow window and zoom)", command=self._set_auto_columns)
+        menu.add_separator()
+        for label, mode in (
+            ("Select text", "view"), ("Fill form field", "forms"),
+            ("Stamp: Approved", "annotate:stamp"), ("Redact (drag a region)", "redact"),
+        ):
+            menu.add_command(label=label, command=lambda m=mode: self._choose_tool(m))
         menu.add_separator()
         for label, cmd in (
             ("Fit width", self.fit_width),
@@ -2476,8 +2584,9 @@ class SlateApp:
             )
             self.mode_label.pack(side=tk.LEFT, padx=12)
         else:
+            c = theme.get_palette(self.theme_name.get())
             self.mode_label.config(
-                text=f"mode: {mode}", fg="blue", bg=self._mode_label_default_bg, padx=0
+                text=f"mode: {mode}", fg=c["select_bg"], bg=c["toolbar_bg"], padx=0
             )
             self.mode_label.pack(side=tk.LEFT, padx=12)
 
@@ -2711,60 +2820,62 @@ class SlateApp:
         toolbar.grid_columnconfigure(0, weight=1)
         toolbar.grid_columnconfigure(2, weight=1)
 
-        # Columns is the FIRST tool in the toolbar (minus, editable count,
-        # plus), Fit Width right after it -- the most frequent controls
-        # reading a multi-column document. "<
-        # Prev"/"Next >" removed -- duplicates of the ◀/▶ glyph buttons
-        # already flanking the page-number box in toolbar_center below
-        # (same self.prev/next commands). "Zoom -"/"Zoom +" removed --
-        # still reachable via Settings' own Zoom row -/+ buttons and
-        # Ctrl+scroll. All three column controls call fit_width() after
-        # changing num_columns, same re-fit-on-column-change behavior as
-        # Settings' own controls.
+        FB = self._flat_button
         toolbar_left = tk.Frame(toolbar)
         toolbar_left.grid(row=0, column=0, sticky="w")
-        # Far-left toggle, same self.toc_visible BooleanVar the View menu
-        # checkbutton and Settings dialog's own toggle already share --
-        # all three stay in sync automatically since Tk flips the var on
-        # a real Checkbutton click before calling command=. Built with
-        # the same indicatoron=False + _wire_toggle_button_contrast
-        # convention as the Settings dialog's own toggle buttons, so it
-        # repaints correctly on a live theme switch.
-        toc_toggle_btn = tk.Checkbutton(
-            toolbar_left, text="Panel", variable=self.toc_visible,
-            command=self._toggle_toc_panel,
-            selectcolor=theme.get_palette(self.theme_name.get())["select_bg"],
-            indicatoron=False, relief=tk.RAISED, padx=6, pady=2,
+        # Panel toggle shares self.toc_visible with the View menu and
+        # Settings, so all three stay in sync.
+        FB(toolbar_left, "Panel", command=self._toggle_toc_panel, variable=self.toc_visible).pack(
+            side=tk.LEFT, padx=(4, 2)
         )
-        toc_toggle_btn.pack(side=tk.LEFT, padx=(0, 12))
-        self._wire_toggle_button_contrast(toc_toggle_btn, self.toc_visible)
-        # Tool buttons: one-click access to the modes the Edit menu holds.
-        # self.tool_var mirrors self.mode (see _set_mode), so the active
-        # tool reads as pressed.
+        # Pages | Outline switch sits in the toolbar, over the panel it
+        # controls; hidden together with the panel.
+        self.panel_switch = tk.Frame(toolbar_left)
+        self.panel_switch.pack(side=tk.LEFT, padx=(0, 8))
+        self._panel_tab_buttons = [
+            FB(self.panel_switch, "Pages", command=self._show_panel_tab, variable=self.panel_tab, value="pages"),
+            FB(self.panel_switch, "Outline", command=self._show_panel_tab, variable=self.panel_tab, value="outline"),
+        ]
+        for b_ in self._panel_tab_buttons:
+            b_.pack(side=tk.LEFT, padx=1)
+        # A few common markup tools; the rest (Select, Fill form, Stamp,
+        # Redact) live in the ... menu. Clicking the active tool again
+        # returns to plain reading.
         self.tool_var = tk.StringVar(value="view")
         tool_row = tk.Frame(toolbar_left)
-        tool_row.pack(side=tk.LEFT)
+        tool_row.pack(side=tk.LEFT, padx=(0, 8))
         for label, mode in (
-            ("Select", "view"),
             ("Highlight", "annotate:highlight"),
             ("Note", "annotate:freetext"),
             ("Draw", "annotate:rect"),
             ("Edit text", "textedit"),
-            ("Fill form", "forms"),
-            ("Stamp", "annotate:stamp"),
-            ("Redact", "redact"),
         ):
-            btn = tk.Radiobutton(
-                tool_row, text=label, value=mode, variable=self.tool_var,
-                command=lambda m=mode: self._choose_tool(m), indicatoron=False,
-                relief=tk.FLAT, overrelief=tk.RAISED, padx=4, pady=3,
-                selectcolor=theme.get_palette(self.theme_name.get())["select_bg"],
-            )
-            btn.pack(side=tk.LEFT, padx=1)
-            self._wire_toggle_button_contrast(btn, self.tool_var, value=mode)
-        # The typed-count entry became the Pages per row menu; the var and
-        # _on_columns_entry stay as the single place a column count is set.
+            FB(tool_row, label, command=lambda m=mode: self._toggle_tool(m),
+               variable=self.tool_var, value=mode).pack(side=tk.LEFT, padx=1)
+        # Columns -, count, + and Fit Width: the multi-page row control.
+        cols_row = tk.Frame(toolbar_left)
+        cols_row.pack(side=tk.LEFT)
+        tk.Label(cols_row, text="Columns").pack(side=tk.LEFT, padx=(0, 4))
+
+        def _toolbar_columns_dec():
+            self._columns_pinned = True
+            self.num_columns = max(1, self.num_columns - 1)
+            self.fit_width()
+
+        def _toolbar_columns_inc():
+            self._columns_pinned = True
+            self.num_columns = min(6, self.num_columns + 1)
+            self.fit_width()
+
+        FB(cols_row, "-", command=_toolbar_columns_dec, padx=8).pack(side=tk.LEFT)
+        # Editable count: type a number, Enter applies (same convention as
+        # the page box).
         self.columns_entry_var = tk.StringVar(value=str(self.num_columns))
+        columns_entry = self.columns_entry = tk.Entry(cols_row, textvariable=self.columns_entry_var, width=3, justify="center", relief=tk.FLAT)
+        columns_entry.pack(side=tk.LEFT, padx=2)
+        columns_entry.bind("<Return>", self._on_columns_entry)
+        FB(cols_row, "+", command=_toolbar_columns_inc, padx=8).pack(side=tk.LEFT)
+        FB(cols_row, "Fit width", command=self.fit_width).pack(side=tk.LEFT, padx=(4, 0))
         # See _set_mode below: only packs itself into the toolbar for a
         # non-view mode, unpacking (not just blanking text) back to
         # view, so the common case shows nothing here at all.
@@ -2773,34 +2884,22 @@ class SlateApp:
 
         toolbar_center = tk.Frame(toolbar)
         toolbar_center.grid(row=0, column=1)
-        # Small prev/next glyph buttons flank the page box -- the
-        # typed-number-jumps-straight-there behavior is untouched, this
-        # is an ADDITIONAL click path for the common "just go one page"
-        # case.
-        tk.Button(
-            toolbar_center, text="◀", command=self.prev, width=2, padx=0,
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Label(toolbar_center, text="Page").pack(side=tk.LEFT, padx=(0, 4))
+        FB(toolbar_center, "\u2039", command=self.prev, padx=8).pack(side=tk.LEFT, padx=(0, 4))
         self.page_entry_var = tk.StringVar(value="1")
-        self.page_entry = tk.Entry(toolbar_center, width=4, textvariable=self.page_entry_var, justify="center")
+        self.page_entry = tk.Entry(toolbar_center, width=4, textvariable=self.page_entry_var, justify="center", relief=tk.FLAT)
         self.page_entry.pack(side=tk.LEFT)
         self.page_entry.bind("<Return>", self._goto_page_entry)
-        self.page_total_label = tk.Label(toolbar_center, text="of 1")
-        self.page_total_label.pack(side=tk.LEFT, padx=(4, 6))
-        tk.Button(
-            toolbar_center, text="▶", command=self.next, width=2, padx=0,
-        ).pack(side=tk.LEFT)
+        self.page_total_label = tk.Label(toolbar_center, text="/ 1")
+        self.page_total_label.pack(side=tk.LEFT, padx=(4, 4))
+        FB(toolbar_center, "\u203a", command=self.next, padx=8).pack(side=tk.LEFT)
 
         toolbar_right = tk.Frame(toolbar)
         toolbar_right.grid(row=0, column=2, sticky="e")
-        more_btn = tk.Button(toolbar_right, text="...", width=3, command=self._show_more_menu)
-        more_btn.pack(side=tk.RIGHT, padx=(4, 6))
-        tk.Button(toolbar_right, text="+", width=2, command=self.zoom_in).pack(side=tk.RIGHT)
+        FB(toolbar_right, "...", command=self._show_more_menu, padx=8).pack(side=tk.RIGHT, padx=(2, 6))
+        FB(toolbar_right, "+", command=self.zoom_in, padx=8).pack(side=tk.RIGHT)
         self.zoom_label = tk.Label(toolbar_right, text="", width=5)
         self.zoom_label.pack(side=tk.RIGHT)
-        tk.Button(toolbar_right, text="-", width=2, command=self.zoom_out).pack(side=tk.RIGHT)
-        self.cols_btn = tk.Button(toolbar_right, text="Per row", command=self._show_pages_per_row_menu)
-        self.cols_btn.pack(side=tk.RIGHT, padx=6)
+        FB(toolbar_right, "-", command=self.zoom_out, padx=8).pack(side=tk.RIGHT)
         self.status = tk.Label(toolbar_right, text="")
         self.status.pack(side=tk.RIGHT, padx=8)
 
@@ -2828,16 +2927,6 @@ class SlateApp:
         # Left panel: a Pages | Outline switch over two views. toc_frame
         # stays the pane widget so show/hide (_toggle_toc_panel) is unchanged.
         self.toc_frame = tk.Frame(content, width=240)
-        switch = tk.Frame(self.toc_frame)
-        switch.pack(side=tk.TOP, fill=tk.X, padx=6, pady=6)
-        for label, value in (("Pages", "pages"), ("Outline", "outline")):
-            rb = tk.Radiobutton(
-                switch, text=label, value=value, variable=self.panel_tab,
-                command=self._show_panel_tab, indicatoron=False, relief=tk.RAISED, padx=10, pady=3,
-                selectcolor=theme.get_palette(self.theme_name.get())["select_bg"],
-            )
-            rb.pack(side=tk.LEFT, expand=True, fill=tk.X)
-            self._wire_toggle_button_contrast(rb, self.panel_tab, value=value)
         self.outline_frame = tk.Frame(self.toc_frame)
         self.toc_tree = ttk.Treeview(self.outline_frame, show="tree")
         self.toc_tree.pack(fill=tk.BOTH, expand=True)
@@ -2852,6 +2941,7 @@ class SlateApp:
             on_goto=self._go_to_page,
             on_move=self._panel_move,
             on_action=self._panel_action,
+            colorize=self._colorize_for_theme,
         )
         self.pages_panel.canvas.bind("<Control-z>", lambda e: (self.undo_page_change(), "break")[1])
         self._show_panel_tab()
@@ -3234,7 +3324,10 @@ class SlateApp:
         available_w = self._canvas_frame.winfo_width()
         page_w = self.doc[0].rect.width * self.viewer.zoom
         gap = self._layout.gap if self._layout is not None else 8
-        new_cols = max(1, min(6, int((available_w + gap) // (page_w + gap))))
+        fit = (available_w + gap) / (page_w + gap)
+        new_cols = max(1, min(6, int(fit)))
+        if new_cols > self.num_columns and fit < new_cols + 0.03:
+            return  # barely fits: stay put so a scrollbar appearing doesn't flip it back
         if new_cols == self.num_columns:
             return
         should_be_side_by_side = new_cols >= 2
@@ -3365,6 +3458,11 @@ class SlateApp:
 
     def _toggle_toc_panel(self):
         settings.save({"toc_visible": self.toc_visible.get()})
+        if hasattr(self, "panel_switch"):
+            if self.toc_visible.get():
+                self.panel_switch.pack(side=tk.LEFT, padx=(0, 8), after=self.panel_switch.master.winfo_children()[0])
+            else:
+                self.panel_switch.pack_forget()
         if self.toc_visible.get():
             # before=self._canvas_frame guarantees the TOC lands as the
             # LEFT pane every time it's re-shown -- PanedWindow.add()
@@ -3430,6 +3528,8 @@ class SlateApp:
 
     def _show_panel_tab(self):
         tab = self.panel_tab.get()
+        for b_ in getattr(self, "_panel_tab_buttons", []):
+            b_.refresh()
         settings.save({"panel_tab": tab})
         self.pages_panel.pack_forget()
         self.outline_frame.pack_forget()
@@ -3856,7 +3956,7 @@ class SlateApp:
         self.zoom_label.config(text=f"{round(self.viewer.zoom * 100)}%")
         self.page_entry_var.set(str(self.viewer.page_num + 1))
         self._sync_pages_panel()
-        self.page_total_label.config(text=f"of {self.viewer.page_count}")
+        self.page_total_label.config(text=f"/ {self.viewer.page_count}")
         if hasattr(self, "columns_entry_var"):
             self.columns_entry_var.set(str(self.num_columns))
         self._refresh_dirty_marks()
@@ -4484,10 +4584,7 @@ class SlateApp:
     def _on_ctrl_mouse_wheel(self, event):
         """Ctrl+scroll = zoom, same signed-delta convention as
         _on_mouse_wheel above."""
-        if event.delta > 0:
-            self.zoom_in()
-        else:
-            self.zoom_out()
+        self._zoom_smooth(event.delta / 120 if event.delta else 0)
 
     def _on_shift_mouse_wheel(self, event):
         """Shift+scroll = horizontal scroll. Windows/Mac deliver a signed

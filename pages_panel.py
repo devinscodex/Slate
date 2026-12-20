@@ -40,13 +40,14 @@ def range_select(anchor, clicked) -> list:
 
 
 class PagesPanel(tk.Frame):
-    def __init__(self, master, get_doc, get_palette, on_goto, on_move, on_action):
+    def __init__(self, master, get_doc, get_palette, on_goto, on_move, on_action, colorize=None):
         super().__init__(master)
         self._get_doc = get_doc
         self._get_palette = get_palette
         self._on_goto = on_goto
         self._on_move = on_move
         self._on_action = on_action
+        self._colorize = colorize
         self.canvas = tk.Canvas(self, width=THUMB_W + 2 * PAD + 14, highlightthickness=0, bd=0, takefocus=True)
         self.vscroll = tk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self._on_scroll)
@@ -102,7 +103,10 @@ class PagesPanel(tk.Frame):
             page = doc[i]
             scale = THUMB_W / page.rect.width if page.rect.width else 1
             pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-            img = ImageTk.PhotoImage(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+            raw = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            if self._colorize is not None:
+                raw = self._colorize(raw)
+            img = ImageTk.PhotoImage(raw)
             if len(self._images) >= CACHE_LIMIT:
                 self._images.pop(next(iter(self._images)))
             self._images[i] = img

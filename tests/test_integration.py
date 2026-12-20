@@ -1886,7 +1886,7 @@ def test_page_entry_box_reflects_current_page_and_total(tmp_path):
     root, app = _make_app(tmp_path)
     try:
         assert app.page_entry_var.get() == "1"
-        assert app.page_total_label.cget("text") == "of 3"
+        assert app.page_total_label.cget("text") == "/ 3"
 
         app.next()
         assert app.page_entry_var.get() == "2"
@@ -2675,17 +2675,17 @@ def test_page_box_prev_next_mini_buttons_navigate(tmp_path):
     try:
         buttons = [
             w for w in app.toolbar.winfo_children()[1].winfo_children()
-            if isinstance(w, tk.Button)
+            if getattr(w, "slate_flat", False)
         ]
         labels = {b.cget("text") for b in buttons}
-        assert labels == {"◀", "▶"}
+        assert labels == {"\u2039", "\u203a"}
         assert app.viewer.page_num == 0
 
-        next_btn = [b for b in buttons if b.cget("text") == "▶"][0]
+        next_btn = [b for b in buttons if b.cget("text") == "\u203a"][0]
         next_btn.invoke()
         assert app.viewer.page_num == 1
 
-        prev_btn = [b for b in buttons if b.cget("text") == "◀"][0]
+        prev_btn = [b for b in buttons if b.cget("text") == "\u2039"][0]
         prev_btn.invoke()
         assert app.viewer.page_num == 0
 
@@ -4490,7 +4490,7 @@ def test_clicking_a_page_in_the_viewer_selects_it_in_the_panel(tmp_path):
     try:
         app.panel_tab.set("pages")
         app._show_panel_tab()
-        app._set_pages_per_row("3")
+        app._columns_pinned = True; app.num_columns = 3; app.fit_width()
         root.update()
         x0, y0, _x1, _y1 = app._layout.rect_of(4)
         app._on_press(SimpleNamespace(x=int(x0) + 30, y=int(y0 - app.canvas.canvasy(0)) + 30))
@@ -4510,11 +4510,77 @@ def test_tool_buttons_follow_mode_and_pages_per_row_pins_columns(tmp_path):
         assert app.mode == "annotate:highlight" and app.tool_var.get() == "annotate:highlight"
         app._set_mode("view")
         assert app.tool_var.get() == "view"
-        app._set_pages_per_row("3")
+        app._columns_pinned = True; app.num_columns = 3; app.fit_width()
         assert app.num_columns == 3 and app._columns_pinned is True
-        app._set_pages_per_row("auto")
+        app._set_auto_columns()
         assert app._columns_pinned is False
         assert app.zoom_label.cget("text").endswith("%")
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_toolbar_is_flat_buttons_with_panel_switch_in_the_toolbar(tmp_path):
+    root, app = _make_labeled_app(tmp_path)
+    try:
+        left = app.toolbar.winfo_children()[0]
+        flat = []
+
+        def walk(w):
+            if getattr(w, "slate_flat", False):
+                flat.append(w.cget("text"))
+            for c in w.winfo_children():
+                walk(c)
+
+        walk(left)
+        assert flat[:3] == ["Panel", "Pages", "Outline"]
+        assert "Highlight" in flat and "Edit text" in flat
+        assert "Redact" not in flat and "Stamp" not in flat  # kept in the ... menu
+        assert app.panel_switch.winfo_ismapped()
+        app.toc_visible.set(False)
+        app._toggle_toc_panel()
+        assert not app.panel_switch.winfo_ismapped()
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_tool_button_toggles_back_to_reading(tmp_path):
+    root, app = _make_labeled_app(tmp_path)
+    try:
+        app._toggle_tool("annotate:highlight")
+        assert app.mode == "annotate:highlight"
+        app._toggle_tool("annotate:highlight")
+        assert app.mode == "view"
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_ctrl_wheel_zoom_is_smooth_and_auto_columns_follow_it(tmp_path):
+    root, app = _make_labeled_app(tmp_path, n=6)
+    try:
+        root.geometry("1500x800")
+        root.update()
+        app._set_auto_columns()
+        z0 = app.viewer.zoom
+        app._zoom_smooth(1)
+        assert app.viewer.zoom == pytest.approx(z0 * 1.1)  # about 10%, not a 0.25 jump
+        for _ in range(12):
+            app._zoom_smooth(-1)
+        root.update()
+        root.after(60)
+        root.update()
+        assert app.viewer.zoom >= 0.25
+        assert app._columns_pinned is False
+        assert app.num_columns >= 2  # shrinking the pages brought more columns in
+        pinned_cols = app.num_columns
+        app._columns_pinned = True
+        app._zoom_smooth(2)
+        root.update()
+        root.after(60)
+        root.update()
+        assert app.num_columns == pinned_cols  # a pinned count does not change
     finally:
         app.doc.close()
         root.destroy()
