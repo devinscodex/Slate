@@ -8,5 +8,5 @@
 # Assumes a sibling ../devs-themes checkout.
 set -e
 cd "$(dirname "$0")"
-cp ../devs-themes/palettes/*.json theme_data/
+cp ../devs-themes/palettes/flexoki.json theme_data/  # gruvbox.json is Slate's own
 echo "Pulled: $(ls theme_data/*.json | xargs -n1 basename | tr '\n' ' ')"

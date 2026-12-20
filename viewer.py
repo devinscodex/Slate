@@ -61,6 +61,7 @@ class Viewer:
         self.doc = doc
         self.page_num = 0
         self.zoom = DEFAULT_ZOOM
+        self.show_annots = True  # draw annotations on rendered pages
 
     @property
     def page_count(self):
@@ -86,7 +87,7 @@ class Viewer:
         zoom = self.zoom if zoom is None else zoom
         page = self.doc[page_num]
         mat = fitz.Matrix(zoom, zoom)
-        pix = page.get_pixmap(matrix=mat, clip=clip)
+        pix = page.get_pixmap(matrix=mat, clip=clip, annots=self.show_annots)
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         return img
 

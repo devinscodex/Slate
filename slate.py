@@ -33,6 +33,7 @@ import layout
 import merge_split
 import outline
 import pages_panel
+import popup
 import ocr
 import pagecache
 import recent
@@ -130,6 +131,7 @@ _EDIT_PDF_ONLY_LABELS = [
 
 # Space between pages in the continuous view; the page number is drawn in it.
 _PAGE_GAP = 24
+MAX_COLUMNS = 16  # pages per row, the largest choice in the Pages per row panel
 
 
 class SlateApp:
@@ -235,6 +237,9 @@ class SlateApp:
         # overwrite a manual choice on the next resize. Session-scoped
         # only: every fresh launch starts unpinned (real auto).
         self._columns_pinned = False
+        self.cover_alone = _saved["cover_alone"]
+        self.rtl = _saved["rtl"]
+        self._read_prev = None  # view state to restore when leaving Read mode
         self._layout = None
         # Static (non-scrolling) row rendering draws the CURRENT row
         # translated to canvas origin (0, 0) -- self._layout's own
@@ -280,6 +285,10 @@ class SlateApp:
         self._doc_view_built = False
         self.home_frame = None
         self.toc_visible = tk.BooleanVar(value=_saved["toc_visible"])
+        self.show_notes = tk.BooleanVar(value=_saved["show_notes"])
+        self.cover_alone_var = tk.BooleanVar(value=self.cover_alone)
+        self.rtl_var = tk.BooleanVar(value=self.rtl)
+        self.read_var = tk.BooleanVar(value=False)
         self.panel_tab = tk.StringVar(value=_saved["panel_tab"])
         self.check_updates_on_start_var = tk.BooleanVar(value=self.check_updates_on_start)
         # Display-only -- main() already decided bind-or-handoff for
@@ -941,7 +950,7 @@ class SlateApp:
         editm.add_command(label="Back to View mode", command=lambda: self._set_mode("view"))
         menubar.add_cascade(label="Edit", menu=editm)
 
-        viewm = tk.Menu(menubar, tearoff=0)
+        viewm = self.viewm = tk.Menu(menubar, tearoff=0)
         viewm.add_checkbutton(
             label="Side panel",
             variable=self.toc_visible,
@@ -1016,7 +1025,7 @@ class SlateApp:
         viewm.add_separator()
         menubar.add_cascade(label="View", menu=viewm)
 
-        convertm = tk.Menu(menubar, tearoff=0)
+        convertm = self.convertm = tk.Menu(menubar, tearoff=0)
         convertm.add_command(label="Export to Markdown...", command=self.do_export_markdown)
         convertm.add_command(label="Export as plain text...", command=self.do_export_text)
         convertm.add_command(label="Export pages as images...", command=self.do_export_images)
@@ -1032,7 +1041,112 @@ class SlateApp:
         helpm.add_command(label="About Slate...", command=self._show_about)
         menubar.add_cascade(label="Help", menu=helpm)
 
-        self.root.config(menu=menubar)
+        # No native menu bar: the same menus open from the hamburger button
+        # as themed popups (see _build_main_menu / popup.py).
+        self._build_main_menu()
+
+    def _build_main_menu(self):
+        """The hamburger menu: common file actions first, then the full
+        File / Edit / View / Convert menus as submenus, then app commands."""
+        m = self.main_menu = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="Open...", command=self.open_file, accelerator="Ctrl+O")
+        m.add_cascade(label="Open recent", menu=self.recent_menu)
+        m.add_command(label="New from images...", command=self.do_import_images)
+        m.add_separator()
+        m.add_command(label="Save", command=self.save, accelerator="Ctrl+S")
+        m.add_command(label="Save as...", command=self.save_as, accelerator="Ctrl+Shift+S")
+        m.add_separator()
+        m.add_cascade(label="File", menu=self.filem)
+        m.add_cascade(label="Edit", menu=self.editm)
+        m.add_cascade(label="View", menu=self.viewm)
+        m.add_cascade(label="Convert", menu=self.convertm)
+        m.add_separator()
+        m.add_command(label="All commands...", command=self.show_command_palette, accelerator="Ctrl+Shift+P")
+        m.add_command(label="Settings...", command=self._show_settings, accelerator="F12")
+        m.add_command(label="Keyboard shortcuts", command=self.show_shortcuts)
+        m.add_command(label="About Slate...", command=self._show_about)
+        m.add_separator()
+        m.add_command(label="Exit", command=self.root.quit, accelerator="Ctrl+Q")
+
+    def _popup_colors(self):
+        c = theme.get_palette(self.theme_name.get())
+        return {
+            "bg": c["bg2"], "fg": c["fg"], "hover": _mix_hex(c["bg2"], c["fg"], 0.14),
+            "border": c["border"], "muted": c["muted_fg"], "accent": c["select_bg"],
+        }
+
+    def _run_menu_entry(self, menu, index):
+        try:
+            menu.invoke(index)
+        except tk.TclError:
+            pass
+
+    def show_main_menu(self, widget=None):
+        widget = widget or self.hamburger
+        x, y = widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height() + 2
+        popup.Popup.close_all()
+        popup.MenuPopup(self.root, self._popup_colors, self.main_menu, x, y, self._run_menu_entry).show()
+
+    def _all_leaf_commands(self):
+        return popup.leaf_commands(self.main_menu)
+
+    def show_command_palette(self, event=None):
+        """Ctrl+Shift+P: type to filter every menu command, Enter runs it."""
+        items = [i for i in self._all_leaf_commands() if not i[0].startswith(("Open recent", "Recent"))]
+        top = tk.Toplevel(self.root)
+        top.title("All commands")
+        top.transient(self.root)
+        top.geometry(f"520x360+{self.root.winfo_rootx() + 200}+{self.root.winfo_rooty() + 80}")
+        var = tk.StringVar()
+        entry = tk.Entry(top, textvariable=var)
+        entry.pack(fill=tk.X, padx=8, pady=8)
+        box = tk.Listbox(top, activestyle="none")
+        box.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+        shown = []
+
+        def refill(*_):
+            q = var.get().strip().lower()
+            box.delete(0, tk.END)
+            shown.clear()
+            for label, accel, menu, idx in items:
+                if all(w in label.lower() for w in q.split()):
+                    shown.append((menu, idx))
+                    box.insert(tk.END, f"{label}    {accel}".rstrip())
+            if shown:
+                box.selection_set(0)
+
+        def run(_e=None):
+            sel = box.curselection()
+            if not sel:
+                return
+            menu, idx = shown[sel[0]]
+            top.destroy()
+            self.root.after(10, lambda: self._run_menu_entry(menu, idx))
+
+        var.trace_add("write", refill)
+        entry.bind("<Return>", run)
+        entry.bind("<Down>", lambda e: (box.selection_clear(0, tk.END), box.selection_set(min(box.size() - 1, (box.curselection() or (-1,))[0] + 1)), "break")[2])
+        entry.bind("<Up>", lambda e: (box.selection_clear(0, tk.END), box.selection_set(max(0, (box.curselection() or (1,))[0] - 1)), "break")[2])
+        box.bind("<Double-Button-1>", run)
+        top.bind("<Escape>", lambda e: top.destroy())
+        refill()
+        self._paint_widget(top, theme.get_palette(self.theme_name.get()))
+        entry.focus_set()
+        return "break"
+
+    def show_shortcuts(self):
+        """Every command that has a shortcut, from the menus."""
+        top = tk.Toplevel(self.root)
+        top.title("Keyboard shortcuts")
+        top.transient(self.root)
+        text = tk.Text(top, width=60, height=24, wrap="none")
+        for label, accel, _m, _i in self._all_leaf_commands():
+            if accel:
+                text.insert(tk.END, f"{accel:<18}{label}\n")
+        text.config(state="disabled")
+        text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        top.bind("<Escape>", lambda e: top.destroy())
+        self._paint_widget(top, theme.get_palette(self.theme_name.get()))
 
     def _check_for_updates(self, silent_if_current: bool):
         """Real network call, always on a background thread -- Tk is
@@ -1662,7 +1776,7 @@ class SlateApp:
 
         def _columns_inc_and_refresh():
             self._columns_pinned = True
-            self.num_columns = min(6, self.num_columns + 1)
+            self.num_columns = min(MAX_COLUMNS, self.num_columns + 1)
             self.fit_width()
             _refresh_columns_label()
             _refresh_zoom_label()
@@ -2468,31 +2582,110 @@ class SlateApp:
         for child in widget.winfo_children():
             self._refresh_flat_buttons(child)
 
-    _TOOL_MODES = {"view", "annotate:highlight", "annotate:freetext", "annotate:rect",
-                   "textedit", "forms", "annotate:stamp", "redact"}
-
-    def _choose_tool(self, mode):
-        """Start a tool; text editing keeps its passphrase gate."""
-        if mode == "textedit":
-            self._start_textedit_mode()
-        else:
-            self._set_mode(mode)
-        self.tool_var.set(self.mode if self.mode in self._TOOL_MODES else "")
-
-    def _toggle_tool(self, mode):
-        """Toolbar click: starts the tool, or returns to reading when it is
-        already the active one."""
-        if self.mode == mode:
-            self._set_mode("view")
-        else:
-            self._choose_tool(mode)
-
     def _set_auto_columns(self):
         self._columns_pinned = False
         before = self.num_columns
         self._apply_width_based_side_by_side()
         if self.num_columns == before:
             self.columns_entry_var.set(str(self.num_columns))
+
+    def _set_pages_per_row(self, value):
+        """value: "auto" or a column count."""
+        if value == "auto":
+            self._set_auto_columns()
+        else:
+            self.columns_entry_var.set(str(value))
+            self._on_columns_entry()
+        self._refresh_flat_buttons()
+
+    def _relayout(self):
+        """Rebuild the page layout after cover/RTL changes."""
+        settings.save({"cover_alone": self.cover_alone, "rtl": self.rtl})
+        if self.doc is not None:
+            self._layout = None
+            self._page_cache.invalidate_all()
+            self.render()
+
+    def show_pages_per_row(self):
+        """Darkline-style panel: Auto, 1, 2, 4, 8, 16, plus cover page alone
+        and right to left."""
+        if self.viewer is None:
+            return
+        popup.Popup.close_all()
+        btn = self.pages_per_row_btn
+        pop = popup.PanelPopup(
+            self.root, self._popup_colors, btn.winfo_rootx() - 150, btn.winfo_rooty() + btn.winfo_height() + 2
+        )
+        c = self._popup_colors()
+        tk.Label(pop.body, text="Pages per row", bg=c["bg"], fg=c["muted"], anchor="w").pack(
+            fill=tk.X, padx=12, pady=(10, 4)
+        )
+        choice = tk.StringVar(value="auto" if not self._columns_pinned else str(self.num_columns))
+        row = tk.Frame(pop.body, bg=c["bg"])
+        row.pack(fill=tk.X, padx=8)
+        for label, value in (("Auto", "auto"), ("1", "1"), ("2", "2"), ("4", "4"), ("8", "8"), ("16", "16")):
+            self._flat_button(
+                row, label, command=lambda v=value: self._set_pages_per_row(v), variable=choice, value=value,
+                padx=10,
+            ).pack(side=tk.LEFT, padx=1)
+        # Only meaningful with 2+ pages per row, so hidden at one column.
+        extras = (
+            ("Cover page alone", self.cover_alone_var, self._toggle_cover_alone),
+            ("Right to left", self.rtl_var, self._toggle_rtl),
+        ) if self.num_columns > 1 else ()
+        for text, var, cmd in extras:
+            self._flat_button(
+                pop.body, text, command=cmd, variable=var, icon="check", padx=10,
+            ).pack(fill=tk.X, padx=8, pady=(6, 0))
+        tk.Frame(pop.body, bg=c["bg"], height=8).pack()
+        pop.show()
+
+    def _toggle_cover_alone(self):
+        self.cover_alone = self.cover_alone_var.get()
+        self._relayout()
+
+    def _toggle_rtl(self):
+        self.rtl = self.rtl_var.get()
+        self._relayout()
+
+    def _toggle_notes(self):
+        """Show or hide annotations on the rendered pages."""
+        if self.viewer is None:
+            return
+        self.viewer.show_annots = self.show_notes.get()
+        settings.save({"show_notes": self.show_notes.get()})
+        self._page_cache.invalidate_all()
+        self.render()
+        self.pages_panel.reload()
+
+    def _show_hide_find(self):
+        if self.find_frame.winfo_ismapped():
+            self._hide_find_bar()
+        else:
+            self._show_find_bar()
+
+    def _toggle_read_mode(self):
+        """Reading view: one fit-width column with the panel hidden; leaving
+        it restores the previous columns, panel and zoom."""
+        if self.viewer is None:
+            self.read_var.set(False)
+            return
+        if self.read_var.get():
+            self._read_prev = (self.num_columns, self._columns_pinned, self.toc_visible.get(), self.viewer.zoom)
+            self.toc_visible.set(False)
+            self._toggle_toc_panel()
+            self._columns_pinned = True
+            self.num_columns = 1
+            self.fit_width()
+        elif self._read_prev is not None:
+            cols, pinned, panel, zoom = self._read_prev
+            self._read_prev = None
+            self.toc_visible.set(panel)
+            self._toggle_toc_panel()
+            self._columns_pinned = pinned
+            self.num_columns = cols
+            self.viewer.zoom = zoom
+            self.render()
 
     _WHEEL_ZOOM_STEP = 1.1
     _ZOOM_MIN, _ZOOM_MAX = 0.25, 8.0
@@ -2524,46 +2717,8 @@ class SlateApp:
             self._scroll_to_page(keep_page)
         settings.save({"zoom": self.viewer.zoom})
 
-    def _show_more_menu(self):
-        """Overflow menu: the document-level actions that don't earn a
-        toolbar slot."""
-        menu = tk.Menu(self.root, tearoff=0)
-        menu.add_checkbutton(
-            label="Use dark pages", variable=self.colorize_pages_var, command=self._on_colorize_toggle
-        )
-        menu.add_command(label="Auto columns (follow window and zoom)", command=self._set_auto_columns)
-        menu.add_separator()
-        for label, mode in (
-            ("Select text", "view"), ("Fill form field", "forms"),
-            ("Stamp: Approved", "annotate:stamp"), ("Redact (drag a region)", "redact"),
-        ):
-            menu.add_command(label=label, command=lambda m=mode: self._choose_tool(m))
-        menu.add_separator()
-        for label, cmd in (
-            ("Fit width", self.fit_width),
-            ("Find...", self._show_find_bar),
-            ("Scan for sensitive content...", self.do_scan_document),
-            ("Recognize text (OCR)...", self.do_ocr),
-            ("Generate bookmarks...", self.do_generate_bookmarks),
-        ):
-            menu.add_command(label=label, command=cmd)
-        menu.add_separator()
-        for label, cmd in (
-            ("Merge PDFs...", self.do_merge),
-            ("Split into pages...", self.do_split),
-            ("Encrypt...", self.do_encrypt),
-            ("Print...", self.do_print),
-        ):
-            menu.add_command(label=label, command=cmd)
-        menu.add_separator()
-        menu.add_command(label="Settings...", command=self._show_settings)
-        btn = self.root.winfo_pointerxy()
-        menu.tk_popup(btn[0], btn[1])
-
     def _set_mode(self, mode):
         self.mode = mode
-        if hasattr(self, "tool_var"):
-            self.tool_var.set(mode if mode in self._TOOL_MODES else "")
         if hasattr(self, "canvas"):
             self.canvas.config(cursor=self._cursor_for_mode(mode))
         if not hasattr(self, "mode_label"):
@@ -2680,6 +2835,12 @@ class SlateApp:
         # lets `content` still stretch to the window's full height, so
         # the recent-files Listbox below keeps filling available
         # vertical space.
+        top_row = tk.Frame(self.home_frame)
+        top_row.pack(side=tk.TOP, fill=tk.X, anchor="w")
+        self.hamburger = self._flat_button(
+            top_row, "", command=self.show_main_menu, icon="menu", padx=8, pady=4, tooltip="Menu"
+        )
+        self.hamburger.pack(side=tk.LEFT)
         content = tk.Frame(self.home_frame)
         content.pack(fill=tk.Y, expand=True, anchor="n")
 
@@ -2798,8 +2959,17 @@ class SlateApp:
         # Tab's doc/page/mode/etc are loaded into the flat attributes)
         # changes on <<NotebookTabChanged>>. Suckless: reuses everything
         # already built rather than duplicating widgets per tab.
-        self.tab_strip = ttk.Notebook(self.body_frame, height=1)
-        self.tab_strip.pack(side=tk.TOP, fill=tk.X)
+        tab_row = self.tab_row = tk.Frame(self.body_frame)
+        tab_row.pack(side=tk.TOP, fill=tk.X)
+        self.hamburger = self._flat_button(
+            tab_row, "", command=self.show_main_menu, icon="menu", padx=8, pady=4, tooltip="Menu"
+        )
+        self.hamburger.pack(side=tk.LEFT, padx=(4, 2))
+        self.tab_strip = ttk.Notebook(tab_row, height=1)
+        self.tab_strip.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._flat_button(
+            tab_row, "", command=self.open_file, icon="plus", padx=8, pady=4, tooltip="Open a file (Ctrl+O)"
+        ).pack(side=tk.RIGHT, padx=(2, 4))
         self.tab_strip.bind("<<NotebookTabChanged>>", self._on_tab_strip_changed)
         self.tab_strip.bind("<Button-2>", self._on_tab_strip_click)
         # See _on_tab_strip_left_click's own docstring for the
@@ -2818,90 +2988,55 @@ class SlateApp:
         toolbar = self.toolbar = tk.Frame(self.body_frame)
         toolbar.pack(side=tk.TOP, fill=tk.X)
         toolbar.grid_columnconfigure(0, weight=1)
-        toolbar.grid_columnconfigure(2, weight=1)
 
         FB = self._flat_button
         toolbar_left = tk.Frame(toolbar)
         toolbar_left.grid(row=0, column=0, sticky="w")
-        # Panel toggle shares self.toc_visible with the View menu and
-        # Settings, so all three stay in sync.
-        FB(toolbar_left, "Panel", command=self._toggle_toc_panel, variable=self.toc_visible).pack(
-            side=tk.LEFT, padx=(4, 2)
-        )
-        # Pages | Outline switch sits in the toolbar, over the panel it
-        # controls; hidden together with the panel.
+        # Pages | Outline, the panel toggle, the page box and Read: the
+        # left cluster. The middle of the toolbar stays empty.
         self.panel_switch = tk.Frame(toolbar_left)
-        self.panel_switch.pack(side=tk.LEFT, padx=(0, 8))
+        self.panel_switch.pack(side=tk.LEFT, padx=(4, 4))
         self._panel_tab_buttons = [
-            FB(self.panel_switch, "Pages", command=self._show_panel_tab, variable=self.panel_tab, value="pages"),
-            FB(self.panel_switch, "Outline", command=self._show_panel_tab, variable=self.panel_tab, value="outline"),
+            FB(self.panel_switch, "Pages", command=self._pick_panel_tab, variable=self.panel_tab, value="pages"),
+            FB(self.panel_switch, "Outline", command=self._pick_panel_tab, variable=self.panel_tab, value="outline"),
         ]
         for b_ in self._panel_tab_buttons:
             b_.pack(side=tk.LEFT, padx=1)
-        # A few common markup tools; the rest (Select, Fill form, Stamp,
-        # Redact) live in the ... menu. Clicking the active tool again
-        # returns to plain reading.
-        self.tool_var = tk.StringVar(value="view")
-        tool_row = tk.Frame(toolbar_left)
-        tool_row.pack(side=tk.LEFT, padx=(0, 8))
-        for label, mode in (
-            ("Highlight", "annotate:highlight"),
-            ("Note", "annotate:freetext"),
-            ("Draw", "annotate:rect"),
-            ("Edit text", "textedit"),
-        ):
-            FB(tool_row, label, command=lambda m=mode: self._toggle_tool(m),
-               variable=self.tool_var, value=mode).pack(side=tk.LEFT, padx=1)
-        # Columns -, count, + and Fit Width: the multi-page row control.
-        cols_row = tk.Frame(toolbar_left)
-        cols_row.pack(side=tk.LEFT)
-        tk.Label(cols_row, text="Columns").pack(side=tk.LEFT, padx=(0, 4))
-
-        def _toolbar_columns_dec():
-            self._columns_pinned = True
-            self.num_columns = max(1, self.num_columns - 1)
-            self.fit_width()
-
-        def _toolbar_columns_inc():
-            self._columns_pinned = True
-            self.num_columns = min(6, self.num_columns + 1)
-            self.fit_width()
-
-        FB(cols_row, "-", command=_toolbar_columns_dec, padx=8).pack(side=tk.LEFT)
-        # Editable count: type a number, Enter applies (same convention as
-        # the page box).
-        self.columns_entry_var = tk.StringVar(value=str(self.num_columns))
-        columns_entry = self.columns_entry = tk.Entry(cols_row, textvariable=self.columns_entry_var, width=3, justify="center", relief=tk.FLAT)
-        columns_entry.pack(side=tk.LEFT, padx=2)
-        columns_entry.bind("<Return>", self._on_columns_entry)
-        FB(cols_row, "+", command=_toolbar_columns_inc, padx=8).pack(side=tk.LEFT)
-        FB(cols_row, "Fit width", command=self.fit_width).pack(side=tk.LEFT, padx=(4, 0))
+        FB(toolbar_left, "", command=self._toggle_toc_panel, variable=self.toc_visible, icon="sidebar",
+           padx=8, tooltip="Show or hide the panel (Ctrl+B)").pack(side=tk.LEFT, padx=(2, 8))
+        self.page_entry_var = tk.StringVar(value="1")
+        self.page_entry = tk.Entry(toolbar_left, width=4, textvariable=self.page_entry_var, justify="center", relief=tk.FLAT)
+        self.page_entry.pack(side=tk.LEFT)
+        self.page_entry.bind("<Return>", self._goto_page_entry)
+        self.page_total_label = tk.Label(toolbar_left, text="/ 1")
+        self.page_total_label.pack(side=tk.LEFT, padx=(4, 10))
+        FB(toolbar_left, "Read", command=self._toggle_read_mode, variable=self.read_var, icon="read",
+           tooltip="Reading view: one wide column, panel hidden").pack(side=tk.LEFT)
         # See _set_mode below: only packs itself into the toolbar for a
         # non-view mode, unpacking (not just blanking text) back to
         # view, so the common case shows nothing here at all.
         self.mode_label = tk.Label(toolbar_left, text="", fg="blue")
         self._mode_label_default_bg = self.mode_label.cget("bg")
 
-        toolbar_center = tk.Frame(toolbar)
-        toolbar_center.grid(row=0, column=1)
-        FB(toolbar_center, "\u2039", command=self.prev, padx=8).pack(side=tk.LEFT, padx=(0, 4))
-        self.page_entry_var = tk.StringVar(value="1")
-        self.page_entry = tk.Entry(toolbar_center, width=4, textvariable=self.page_entry_var, justify="center", relief=tk.FLAT)
-        self.page_entry.pack(side=tk.LEFT)
-        self.page_entry.bind("<Return>", self._goto_page_entry)
-        self.page_total_label = tk.Label(toolbar_center, text="/ 1")
-        self.page_total_label.pack(side=tk.LEFT, padx=(4, 4))
-        FB(toolbar_center, "\u203a", command=self.next, padx=8).pack(side=tk.LEFT)
-
+        # Right cluster, right to left: notes, search, zoom, pages per row.
         toolbar_right = tk.Frame(toolbar)
         toolbar_right.grid(row=0, column=2, sticky="e")
-        FB(toolbar_right, "...", command=self._show_more_menu, padx=8).pack(side=tk.RIGHT, padx=(2, 6))
-        FB(toolbar_right, "+", command=self.zoom_in, padx=8).pack(side=tk.RIGHT)
+        FB(toolbar_right, "", command=self._toggle_notes, variable=self.show_notes, icon="notes", padx=8,
+           tooltip="Show notes").pack(side=tk.RIGHT, padx=(2, 6))
+        FB(toolbar_right, "", command=self._show_hide_find, icon="search", padx=8,
+           tooltip="Find (Ctrl+F)").pack(side=tk.RIGHT)
+        FB(toolbar_right, "", command=self.zoom_in, icon="plus", padx=8, tooltip="Zoom in").pack(side=tk.RIGHT)
         self.zoom_label = tk.Label(toolbar_right, text="", width=5)
         self.zoom_label.pack(side=tk.RIGHT)
-        FB(toolbar_right, "-", command=self.zoom_out, padx=8).pack(side=tk.RIGHT)
+        FB(toolbar_right, "", command=self.zoom_out, icon="minus", padx=8, tooltip="Zoom out").pack(side=tk.RIGHT)
+        self.pages_per_row_btn = FB(
+            toolbar_right, "", command=self.show_pages_per_row, icon="grid", padx=8, tooltip="Pages per row"
+        )
+        self.pages_per_row_btn.pack(side=tk.RIGHT, padx=(0, 6))
         self.status = tk.Label(toolbar_right, text="")
         self.status.pack(side=tk.RIGHT, padx=8)
+        # Kept as the one place a typed count is applied (tests, Settings).
+        self.columns_entry_var = tk.StringVar(value=str(self.num_columns))
 
         self.find_frame = tk.Frame(self.body_frame)
         tk.Label(self.find_frame, text="Find:").pack(side=tk.LEFT, padx=(6, 4))
@@ -3074,6 +3209,9 @@ class SlateApp:
         # menu accelerators added alongside these.
         self.root.bind("<F2>", self._show_command_palette)
         self.root.bind("<F12>", lambda e: self._show_settings())
+        self.root.bind("<Control-comma>", lambda e: self._show_settings())
+        self.root.bind("<Control-Shift-P>", self.show_command_palette)
+        self.root.bind("<Control-Shift-p>", self.show_command_palette)
         self.root.bind("<Control-w>", lambda e: self.do_close())
         self.root.bind("<Control-o>", lambda e: self.open_file())
         self.root.bind("<Control-s>", lambda e: self.save())
@@ -3325,7 +3463,7 @@ class SlateApp:
         page_w = self.doc[0].rect.width * self.viewer.zoom
         gap = self._layout.gap if self._layout is not None else 8
         fit = (available_w + gap) / (page_w + gap)
-        new_cols = max(1, min(6, int(fit)))
+        new_cols = max(1, min(MAX_COLUMNS, int(fit)))
         if new_cols > self.num_columns and fit < new_cols + 0.03:
             return  # barely fits: stay put so a scrollbar appearing doesn't flip it back
         if new_cols == self.num_columns:
@@ -3366,7 +3504,7 @@ class SlateApp:
             n = int(self.columns_entry_var.get())
         except ValueError:
             n = self.num_columns  # not a number -- revert, see below
-        n = max(1, min(6, n))
+        n = max(1, min(MAX_COLUMNS, n))
         self._columns_pinned = True
         self.num_columns = n
         self.fit_width()
@@ -3456,13 +3594,15 @@ class SlateApp:
             self.search_state.retreat()
         self._jump_to_current_match()
 
+    def _pick_panel_tab(self):
+        """Pages / Outline click: shows the panel first if it was hidden."""
+        if not self.toc_visible.get():
+            self.toc_visible.set(True)
+            self._toggle_toc_panel()
+        self._show_panel_tab()
+
     def _toggle_toc_panel(self):
         settings.save({"toc_visible": self.toc_visible.get()})
-        if hasattr(self, "panel_switch"):
-            if self.toc_visible.get():
-                self.panel_switch.pack(side=tk.LEFT, padx=(0, 8), after=self.panel_switch.master.winfo_children()[0])
-            else:
-                self.panel_switch.pack_forget()
         if self.toc_visible.get():
             # before=self._canvas_frame guarantees the TOC lands as the
             # LEFT pane every time it's re-shown -- PanedWindow.add()
@@ -3514,8 +3654,8 @@ class SlateApp:
     def _update_current_page_marker(self):
         """Accent border on the current page in the continuous view."""
         self.canvas.delete("curpage")
-        if not self.continuous_scroll or self._layout is None or self.viewer is None:
-            return
+        if self.num_columns < 4 or not self.continuous_scroll or self._layout is None or self.viewer is None:
+            return  # with 1-3 columns only the thumbnail strip shows the current page
         n = self.viewer.page_num
         if not 0 <= n < len(self._layout.all_rects()):
             return
@@ -4010,15 +4150,14 @@ class SlateApp:
         need_new_layout = (
             self._layout is None or self._layout_doc is not self.doc
             or self._layout.zoom != zoom or self._layout.cols != cols
-            or self._layout.crop_rect != crop_rect
+            or self._layout.crop_rect != crop_rect or self._layout.cover_alone != (self.cover_alone and cols > 1) or self._layout.rtl != self.rtl
         )
         if need_new_layout:
-            self._layout = layout.PageLayout(self.doc, zoom, gap=_PAGE_GAP, cols=cols, crop_rect=crop_rect)
+            self._layout = layout.PageLayout(self.doc, zoom, gap=_PAGE_GAP, cols=cols, crop_rect=crop_rect, cover_alone=self.cover_alone, rtl=self.rtl)
             self._layout_doc = self.doc
             self._page_cache.invalidate_all()
             self._last_window = set()
-        row_start = (self.viewer.page_num // cols) * cols
-        row_pages = list(range(row_start, min(row_start + cols, self.viewer.page_count)))
+        row_pages = self._layout.row_pages_of(self.viewer.page_num)
         row_y0 = self._layout.rect_of(row_pages[0])[1]
         self._static_row_offset = (0, row_y0)
         self._page_cache.set_window(set(row_pages))  # only this row's images stay cached
@@ -4173,17 +4312,18 @@ class SlateApp:
         # not a hard failure, so it doesn't reproduce every time.
         self.canvas.update_idletasks()
         viewport_w = self.canvas.winfo_width()
-        content_w = layout.PageLayout(self.doc, zoom, gap=_PAGE_GAP, cols=cols, crop_rect=crop_rect).content_width
+        content_w = layout.PageLayout(self.doc, zoom, gap=_PAGE_GAP, cols=cols, crop_rect=crop_rect, cover_alone=self.cover_alone, rtl=self.rtl).content_width
         center_offset_x = max(0.0, (viewport_w - content_w) / 2) if viewport_w > 1 else 0.0
         need_new_layout = (
             self._layout is None or self._layout_doc is not self.doc
             or self._layout.zoom != zoom or self._layout.cols != cols
             or self._layout.center_offset_x != center_offset_x
-            or self._layout.crop_rect != crop_rect
+            or self._layout.crop_rect != crop_rect or self._layout.cover_alone != (self.cover_alone and cols > 1) or self._layout.rtl != self.rtl
         )
         if need_new_layout:
             self._layout = layout.PageLayout(
-                self.doc, zoom, gap=_PAGE_GAP, cols=cols, center_offset_x=center_offset_x, crop_rect=crop_rect
+                self.doc, zoom, gap=_PAGE_GAP, cols=cols, center_offset_x=center_offset_x, crop_rect=crop_rect,
+                cover_alone=self.cover_alone, rtl=self.rtl,
             )
             self._layout_doc = self.doc
             self._page_cache.invalidate_all()

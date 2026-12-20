@@ -16,7 +16,8 @@ import fitz
 
 class PageLayout:
     def __init__(self, doc: fitz.Document, zoom: float, gap: int = 2, cols: int = 1,
-                 center_offset_x: float = 0.0, crop_rect: "fitz.Rect | None" = None):
+                 center_offset_x: float = 0.0, crop_rect: "fitz.Rect | None" = None,
+                 cover_alone: bool = False, rtl: bool = False):
         """center_offset_x: a single horizontal shift applied to every
         rect, computed by the caller as
         max(0, (viewport_width - content_width) / 2). Applied here once
@@ -45,14 +46,36 @@ class PageLayout:
         else:
             page_dims = [(doc[i].rect.width * zoom, doc[i].rect.height * zoom) for i in range(doc.page_count)]
         col_w = max((w for w, _h in page_dims), default=0.0)
-        row_heights = []
-        for row_start in range(0, len(page_dims), cols):
-            row = page_dims[row_start:row_start + cols]
-            row_heights.append(max(h for _w, h in row) if row else 0.0)
+        self.cover_alone = cover_alone and cols > 1
+        self.rtl = rtl
+        # (row, col) per page. cover_alone puts page 1 by itself in the
+        # last column of the first row, as a book's cover sits on the right;
+        # the other pages then fill rows of `cols`. rtl mirrors the columns.
+        slots = []
+        for i in range(len(page_dims)):
+            if self.cover_alone:
+                row, col = (0, cols - 1) if i == 0 else divmod(i - 1, cols)
+                if i:
+                    row += 1
+            else:
+                row, col = divmod(i, cols)
+            if rtl:
+                col = cols - 1 - col
+            slots.append((row, col))
+        self._slots = slots
+        n_rows = (max(r for r, _c in slots) + 1) if slots else 0
+        row_heights = [0.0] * n_rows
+        for (row, _col), (_w, h) in zip(slots, page_dims):
+            row_heights[row] = max(row_heights[row], h)
+        row_tops = []
+        y = 0.0
+        for h in row_heights:
+            row_tops.append(y)
+            y += h + gap
         for i, (w, h) in enumerate(page_dims):
-            row, col = divmod(i, cols)
+            row, col = slots[i]
             x0 = center_offset_x + col * (col_w + gap)
-            row_y = sum(row_heights[:row]) + row * gap
+            row_y = row_tops[row]
             self._rects.append((i, x0, row_y, x0 + w, row_y + h))
         self._total_h = sum(row_heights) + max(0, len(row_heights) - 1) * gap
         # content_width: the real, UN-shifted document width -- callers
@@ -60,6 +83,11 @@ class PageLayout:
         # without it compounding the previous pass's own offset.
         self.content_width = cols * col_w + max(0, cols - 1) * gap
         self._total_w = center_offset_x + self.content_width
+
+    def row_pages_of(self, page_num: int) -> list:
+        """Every page in the same row as page_num, in page order."""
+        row = self._slots[page_num][0]
+        return [i for i, (r, _c) in enumerate(self._slots) if r == row]
 
     def rect_of(self, page_num: int) -> tuple:
         """(x0, y0, x1, y1) canvas-space bounds of one page."""

@@ -185,7 +185,7 @@ def test_dark_mode_repaints_toolbar_and_canvas(tmp_path):
 
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("light")
+        app.theme_name.set("gruvbox_light")
         app._apply_theme()
         assert app.canvas.cget("bg") == theme.LIGHT["canvas_bg"]
 
@@ -194,7 +194,7 @@ def test_dark_mode_repaints_toolbar_and_canvas(tmp_path):
         assert app.canvas.cget("bg") == theme.DARK["canvas_bg"]
         assert app.root.cget("bg") == theme.DARK["bg"]
 
-        app.theme_name.set("light")
+        app.theme_name.set("gruvbox_light")
         app._apply_theme()
         assert app.canvas.cget("bg") == theme.LIGHT["canvas_bg"]
         assert app.root.cget("bg") == theme.LIGHT["bg"]
@@ -946,14 +946,14 @@ def test_search_highlights_use_theme_colors_not_hardcoded_yellow_red(tmp_path):
     app = slate.SlateApp(root, path)
     try:
         app.colorize_pages = False  # page outlines would add rectangle outlines this test counts
-        app.theme_name.set("martin_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
         app._show_find_bar()
         app.find_var.set("alpha")
         app._find_next()
         root.update()
 
-        colors = theme.get_palette("martin_dark")
+        colors = theme.get_palette("dark")
 
         def rgb(hexval):
             h = hexval.lstrip("#")
@@ -2353,9 +2353,9 @@ def test_chrome_cascade_colors_menubar_tabstrip_toolbar_as_three_real_steps(tmp_
     covers that part)."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("martin_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
-        colors = theme.get_palette("martin_dark")
+        colors = theme.get_palette("dark")
 
         assert str(app.menubar.cget("bg")) == colors["menubar_bg"]
         assert ttk.Style().lookup("TNotebook", "background") == colors["tabstrip_bg"]
@@ -2386,9 +2386,9 @@ def test_active_tab_gets_a_subtle_accent_tint_not_a_full_fill(tmp_path):
     between."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("martin_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
-        colors = theme.get_palette("martin_dark")
+        colors = theme.get_palette("dark")
 
         style = ttk.Style()
         base_bg = style.lookup("TNotebook.Tab", "background")
@@ -2450,9 +2450,9 @@ def test_home_screen_matches_the_active_theme(tmp_path, monkeypatch):
     root = tk.Tk()
     app = slate.SlateApp(root, None)  # no path -- launches straight to home screen
     try:
-        app.theme_name.set("martin_dark")
+        app.theme_name.set("dark")
         app._on_theme_changed()
-        colors = theme.get_palette("martin_dark")
+        colors = theme.get_palette("dark")
         assert str(app.home_frame.cget("bg")) == colors["bg"]
 
         # second call site: open a doc, close its only tab, back to home
@@ -2566,9 +2566,9 @@ def test_toc_selected_row_uses_theme_highlight_not_ttks_default_blue(tmp_path):
     of Slate's actual palette."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("martin_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
-        colors = theme.get_palette("martin_dark")
+        colors = theme.get_palette("dark")
         style = ttk.Style()
         assert style.lookup("Treeview", "background", ("selected",)) == colors["highlight_bg"]
         assert style.lookup("Treeview", "foreground", ("selected",)) == colors["bg"]
@@ -2587,7 +2587,7 @@ def test_about_dialog_shows_the_live_theme_accent_color(tmp_path, monkeypatch):
     monkeypatch.setattr(slate.messagebox, "showinfo", lambda *a, **k: None)
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("slate_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
         app._show_about()
         about = app._about_window
@@ -2605,11 +2605,11 @@ def test_about_dialog_shows_the_live_theme_accent_color(tmp_path, monkeypatch):
 
         swatch = find_accent_swatch()
         assert swatch is not None
-        assert str(swatch.cget("bg")) == theme.THEMES["slate_dark"]["select_bg"]
+        assert str(swatch.cget("bg")) == theme.THEMES["dark"]["select_bg"]
 
-        app.theme_name.set("martin_light")
+        app.theme_name.set("gruvbox_light")
         app._on_theme_changed()
-        assert str(swatch.cget("bg")) == theme.THEMES["martin_light"]["select_bg"]
+        assert str(swatch.cget("bg")) == theme.THEMES["gruvbox_light"]["select_bg"]
     finally:
         app.doc.close()
         root.destroy()
@@ -2625,7 +2625,7 @@ def test_f2_opens_command_palette_listing_all_themes(tmp_path):
         listbox = [w for w in palette.winfo_children() if isinstance(w, tk.Listbox)][0]
         entries = listbox.get(0, tk.END)
         assert len(entries) == len(theme.THEME_LABELS)
-        assert any("Basic Dark" in e for e in entries)
+        assert any("Flexoki Dark" in e for e in entries)
         palette.destroy()
     finally:
         app.doc.close()
@@ -2640,11 +2640,11 @@ def test_command_palette_filters_live_as_you_type(tmp_path):
         entry = [w for w in palette.winfo_children() if isinstance(w, tk.Entry)][0]
         listbox = [w for w in palette.winfo_children() if isinstance(w, tk.Listbox)][0]
 
-        entry.insert(0, "slate dark")
+        entry.insert(0, "flexoki dark")
         root.update()
         entries = listbox.get(0, tk.END)
         assert len(entries) == 1  # exactly one theme matches this filter
-        assert all("Slate Dark" in e for e in entries)
+        assert all("Flexoki Dark" in e for e in entries)
         palette.destroy()
     finally:
         app.doc.close()
@@ -2658,38 +2658,18 @@ def test_selecting_a_theme_in_command_palette_applies_it_and_closes(tmp_path):
     real code the double-click binds to directly instead."""
     root, app = _make_app(tmp_path)
     try:
-        app._apply_command_palette_theme("slate_dark")
-        assert app.theme_name.get() == "slate_dark"
-        assert theme.load_preference() == "slate_dark"  # real persisted, not just the var
+        app._apply_command_palette_theme("dark")
+        assert app.theme_name.get() == "dark"
+        assert theme.load_preference() == "dark"  # real persisted, not just the var
     finally:
         app.doc.close()
         root.destroy()
 
 
-def test_page_box_prev_next_mini_buttons_navigate(tmp_path):
-    """Mini prev/next buttons make it easier to change pages, alongside
-    the existing page-number entry box (which still jumps straight to
-    a typed page number) -- real click-path buttons alongside the
-    entry, typed-number-jump behavior untouched."""
+def test_page_box_typed_jump_and_total(tmp_path):
     root, app = _make_app(tmp_path)
     try:
-        buttons = [
-            w for w in app.toolbar.winfo_children()[1].winfo_children()
-            if getattr(w, "slate_flat", False)
-        ]
-        labels = {b.cget("text") for b in buttons}
-        assert labels == {"\u2039", "\u203a"}
-        assert app.viewer.page_num == 0
-
-        next_btn = [b for b in buttons if b.cget("text") == "\u203a"][0]
-        next_btn.invoke()
-        assert app.viewer.page_num == 1
-
-        prev_btn = [b for b in buttons if b.cget("text") == "\u2039"][0]
-        prev_btn.invoke()
-        assert app.viewer.page_num == 0
-
-        # typed-number jump still works, unaffected by the new buttons
+        assert app.page_total_label.cget("text").startswith("/ ")
         app.page_entry_var.set("3")
         app._goto_page_entry()
         assert app.viewer.page_num == 2
@@ -3211,7 +3191,7 @@ def test_toolbar_columns_entry_shows_count_and_accepts_typed_values(tmp_path):
 
         app.columns_entry_var.set("99")
         app._on_columns_entry()
-        assert app.num_columns == 6  # clamped to the real max
+        assert app.num_columns == 16  # clamped to the real max (MAX_COLUMNS)
     finally:
         app.doc.close()
         root.destroy()
@@ -3710,7 +3690,7 @@ def test_settings_toggle_buttons_use_each_themes_own_accent_not_one_fixed_color(
     toggle-button group) instead of Mode."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("slate_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
         app._show_settings()
         top = app._settings_window
@@ -3727,7 +3707,7 @@ def test_settings_toggle_buttons_use_each_themes_own_accent_not_one_fixed_color(
             return walk(top)
 
         toc_btn = find("Show Side Panel (Ctrl+B)")
-        assert toc_btn.cget("selectcolor") == theme.THEMES["slate_dark"]["select_bg"]
+        assert toc_btn.cget("selectcolor") == theme.THEMES["dark"]["select_bg"]
     finally:
         app.doc.close()
         root.destroy()
@@ -3750,7 +3730,7 @@ def test_settings_theme_picker_is_a_dropdown_with_light_dark_radios(tmp_path):
     selectcolor=theme accent via _wire_toggle_button_contrast."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("slate_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
         app._show_settings()
         top = app._settings_window
@@ -3779,8 +3759,8 @@ def test_settings_theme_picker_is_a_dropdown_with_light_dark_radios(tmp_path):
         assert len(combos) == 1
         family_combo = combos[0]
         assert str(family_combo.cget("state")) == "readonly"
-        assert set(family_combo.cget("values")) == {"Slate", "Flexoki", "Basic"}
-        assert family_combo.get() == "Slate"  # matches slate_dark's own family
+        assert set(family_combo.cget("values")) == {"Flexoki", "Gruvbox"}
+        assert family_combo.get() == "Flexoki"  # matches dark's own family
 
         radios = find_all(tk.Radiobutton)
         assert {r.cget("text") for r in radios} == {"Light", "Dark"}
@@ -3789,7 +3769,7 @@ def test_settings_theme_picker_is_a_dropdown_with_light_dark_radios(tmp_path):
             # the docstring above. Real selectcolor (the theme's own
             # accent), not indicatoron's default gray.
             assert bool(r.cget("indicatoron")) is False
-            assert r.cget("selectcolor") == theme.THEMES["slate_dark"]["select_bg"]
+            assert r.cget("selectcolor") == theme.THEMES["dark"]["select_bg"]
     finally:
         app.doc.close()
         root.destroy()
@@ -3802,7 +3782,7 @@ def test_settings_theme_picker_selects_the_right_theme_from_family_plus_mode(tmp
     changed with mode held, and mode changed with family held."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("slate_light")
+        app.theme_name.set("gruvbox_light")
         app._apply_theme()
         app._show_settings()
         top = app._settings_window
@@ -3829,16 +3809,22 @@ def test_settings_theme_picker_selects_the_right_theme_from_family_plus_mode(tmp
         family_combo = find_all(ttk.Combobox)[0]
         dark_radio = next(r for r in find_all(tk.Radiobutton) if r.cget("text") == "Dark")
 
-        # Mode changed, family held -> slate_light to slate_dark.
+        # Gruvbox has no dark variant: choosing Dark falls back to its Light.
         dark_radio.invoke()
         root.update()
-        assert app.theme_name.get() == "slate_dark"
+        assert app.theme_name.get() == "gruvbox_light"
 
-        # Family changed, mode held (still Dark) -> slate_dark to martin_dark.
-        family_combo.set("Basic")
+        # Family changed -> Flexoki, which does have a Dark.
+        family_combo.set("Flexoki")
         family_combo.event_generate("<<ComboboxSelected>>")
         root.update()
-        assert app.theme_name.get() == "martin_dark"
+        assert app.theme_name.get() == "dark"
+
+        # And back: Gruvbox has only a light variant, so picking it lands there.
+        family_combo.set("Gruvbox")
+        family_combo.event_generate("<<ComboboxSelected>>")
+        root.update()
+        assert app.theme_name.get() == "gruvbox_light"
     finally:
         app.doc.close()
         root.destroy()
@@ -3853,7 +3839,7 @@ def test_settings_palette_preview_shows_the_real_current_theme_colors(tmp_path):
     selection would be worse than no preview at all."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("slate_light")
+        app.theme_name.set("gruvbox_light")
         app._apply_theme()
         app._show_settings()
         top = app._settings_window
@@ -3878,7 +3864,7 @@ def test_settings_palette_preview_shows_the_real_current_theme_colors(tmp_path):
         find_chips(theme_frame, chips)
         assert len(chips) == 3
 
-        palette = theme.THEMES["slate_light"]
+        palette = theme.THEMES["gruvbox_light"]
         assert {c.slate_fixed_bg for c in chips} == {
             palette["bg"], palette["button_bg"], palette["select_bg"]
         }
@@ -3897,7 +3883,7 @@ def test_settings_palette_preview_shows_the_real_current_theme_colors(tmp_path):
         root.update()
 
         martin_palette = theme.THEMES[app.theme_name.get()]
-        assert app.theme_name.get() == "martin_light"
+        assert app.theme_name.get() == "gruvbox_light"
         chips_after = []
         find_chips(theme_frame, chips_after)
         assert {c.slate_fixed_bg for c in chips_after} == {
@@ -3926,7 +3912,7 @@ def test_display_group_selectcolor_follows_a_live_theme_switch(tmp_path):
     test right above this one)."""
     root, app = _make_app(tmp_path)
     try:
-        app.theme_name.set("martin_dark")
+        app.theme_name.set("dark")
         app._apply_theme()
         app._show_settings()
         top = app._settings_window
@@ -3944,15 +3930,15 @@ def test_display_group_selectcolor_follows_a_live_theme_switch(tmp_path):
 
         colorize_btn = find("Colorize pages to theme (F4)")
         toc_btn = find("Show Side Panel (Ctrl+B)")
-        assert colorize_btn.cget("selectcolor") == theme.THEMES["martin_dark"]["select_bg"]
+        assert colorize_btn.cget("selectcolor") == theme.THEMES["dark"]["select_bg"]
 
         # Switch theme in the SAME still-open dialog -- the real scenario.
-        app.theme_name.set("slate_dark")
+        app.theme_name.set("dark")
         app._on_theme_changed()
-        app._paint_widget(top, theme.get_palette("slate_dark"))
+        app._paint_widget(top, theme.get_palette("dark"))
 
         for btn, label in ((colorize_btn, "Colorize"), (toc_btn, "Display")):
-            assert btn.cget("selectcolor") == theme.THEMES["slate_dark"]["select_bg"], (
+            assert btn.cget("selectcolor") == theme.THEMES["dark"]["select_bg"], (
                 f"{label} group's selectcolor didn't follow the theme switch"
             )
     finally:
@@ -3968,7 +3954,7 @@ def test_every_theme_clears_a_real_wcag_contrast_floor_for_checked_toggle_text(t
     checked-state text always used colors["bg"] the way the TOC's own
     selected row does. Root cause: that convention assumes bg always
     contrasts better against the theme's own accent than fg does, true
-    for 4 of 6 themes but false for Slate Light and Bonepaper Light,
+    for 4 of 6 themes but false for Gruvbox Light and Bonepaper Light,
     where a light stone/tan bg sits too close in luminance to their own
     medium-dark accent. Fixed by picking whichever of bg/fg wins real
     contrast against select_bg per theme (_wire_toggle_button_contrast),
@@ -4503,26 +4489,27 @@ def test_clicking_a_page_in_the_viewer_selects_it_in_the_panel(tmp_path):
         root.destroy()
 
 
-def test_tool_buttons_follow_mode_and_pages_per_row_pins_columns(tmp_path):
+def test_pages_per_row_panel_sets_columns_and_auto(tmp_path):
     root, app = _make_labeled_app(tmp_path)
     try:
-        app._choose_tool("annotate:highlight")
-        assert app.mode == "annotate:highlight" and app.tool_var.get() == "annotate:highlight"
-        app._set_mode("view")
-        assert app.tool_var.get() == "view"
-        app._columns_pinned = True; app.num_columns = 3; app.fit_width()
-        assert app.num_columns == 3 and app._columns_pinned is True
-        app._set_auto_columns()
+        app._set_pages_per_row(4)
+        assert app.num_columns == 4 and app._columns_pinned is True
+        app._set_pages_per_row("auto")
         assert app._columns_pinned is False
-        assert app.zoom_label.cget("text").endswith("%")
+        app.show_pages_per_row()
+        import popup
+        assert popup.Popup.chain
+        popup.Popup.close_all()
+        assert not popup.Popup.chain
     finally:
         app.doc.close()
         root.destroy()
 
 
-def test_toolbar_is_flat_buttons_with_panel_switch_in_the_toolbar(tmp_path):
+def test_toolbar_is_clean_left_cluster_and_right_cluster_with_empty_middle(tmp_path):
     root, app = _make_labeled_app(tmp_path)
     try:
+        assert not app.root.cget("menu")  # no native menu bar: custom menu
         left = app.toolbar.winfo_children()[0]
         flat = []
 
@@ -4533,25 +4520,46 @@ def test_toolbar_is_flat_buttons_with_panel_switch_in_the_toolbar(tmp_path):
                 walk(c)
 
         walk(left)
-        assert flat[:3] == ["Panel", "Pages", "Outline"]
-        assert "Highlight" in flat and "Edit text" in flat
-        assert "Redact" not in flat and "Stamp" not in flat  # kept in the ... menu
+        assert flat == ["Pages", "Outline", "", "Read"]
+        # nothing sits between the clusters: the grid's middle column is empty
+        assert not app.toolbar.grid_slaves(row=0, column=1)
         assert app.panel_switch.winfo_ismapped()
-        app.toc_visible.set(False)
-        app._toggle_toc_panel()
-        assert not app.panel_switch.winfo_ismapped()
     finally:
         app.doc.close()
         root.destroy()
 
 
-def test_tool_button_toggles_back_to_reading(tmp_path):
+def test_hamburger_menu_lists_file_commands_and_submenus(tmp_path):
+    import popup
+    root, app = _make_app(tmp_path)
+    try:
+        labels = [r[1] for r in popup.menu_rows(app.main_menu)]
+        for want in ("Open...", "Save", "File", "Edit", "View", "Convert", "Settings...", "Exit"):
+            assert want in labels
+        app.show_main_menu()
+        assert popup.Popup.chain
+        popup.Popup.close_all()
+        assert any("Settings" in c[0] for c in app._all_leaf_commands())
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_cover_alone_and_rtl_change_the_layout(tmp_path):
     root, app = _make_labeled_app(tmp_path)
     try:
-        app._toggle_tool("annotate:highlight")
-        assert app.mode == "annotate:highlight"
-        app._toggle_tool("annotate:highlight")
-        assert app.mode == "view"
+        app._set_pages_per_row(2)
+        app.render()
+        lay = app._layout
+        assert lay._slots[0] == (0, 0) and lay._slots[1] == (0, 1)
+        app.cover_alone_var.set(True)
+        app._toggle_cover_alone()
+        assert app._layout._slots[0] == (0, 1) and app._layout._slots[1] == (1, 0)
+        app.cover_alone_var.set(False)
+        app._toggle_cover_alone()
+        app.rtl_var.set(True)
+        app._toggle_rtl()
+        assert app._layout._slots[0] == (0, 1)
     finally:
         app.doc.close()
         root.destroy()

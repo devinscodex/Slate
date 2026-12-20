@@ -23,6 +23,9 @@ DEFAULTS = {
     "crop_to_content": False,
     "toc_visible": True,
     "panel_tab": "pages",
+    "cover_alone": False,
+    "rtl": False,
+    "show_notes": True,
     "check_updates_on_start": True,
     # Combine every file opened together into one window/tab set.
     # Read directly by main() BEFORE any SlateApp/Tk root exists (the

@@ -1,0 +1,16 @@
+{
+  "light": {
+    "bg": "#f2e5bc",
+    "fg": "#3c3836",
+    "button_bg": "#ebdbb2",
+    "entry_bg": "#fbf1c7",
+    "canvas_bg": "#f2e5bc",
+    "select_bg": "#6c782e",
+    "muted_fg": "#504945",
+    "highlight_bg": "#6c782e",
+    "faint_fg": "#7c6f64",
+    "bg2": "#ebdbb2",
+    "bg3": "#d5c4a1",
+    "border": "#bdae93"
+  }
+}

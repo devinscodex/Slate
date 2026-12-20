@@ -73,9 +73,8 @@ def _load_base(family: str, mode: str) -> dict:
     data = json.loads((_THEME_DATA_DIR / f"{family}.json").read_text())[mode]
     return {k: data[k] for k in _BASE_KEYS} | {"is_dark": mode == "dark"}
 
-# "martin_dark" internal key, "Basic Dark" display label (THEME_LABELS
-# below) -- out-of-box default as of the "Basic" rename.
-DEFAULT_THEME = "martin_dark"
+# "dark" (Flexoki Dark) is the out-of-box default theme.
+DEFAULT_THEME = "dark"
 
 
 def _hex_to_rgb(hexval: str):
@@ -153,91 +152,33 @@ _STANDARD_DARK = _load_base("flexoki", "dark") | {
     # that trigger it).
     "accent2": "#8b7ec8",
 }
-# select_bg/highlight_bg: real Flexoki blue-600 #205EA6.
-_STANDARD_LIGHT = _load_base("flexoki", "light") | {
-    # Real Flexoki purple-600 (--color-purple under .theme-light) --
-    # same hue family as Dark's accent2 so the "second accent" stays
-    # recognizable across a light/dark toggle.
-    "accent2": "#5e409d",
+
+# Gruvbox Light (soft): the real published Gruvbox palette, as used by
+# the Fathom web app's Gruvbox Light theme -- bg light0_soft, fg dark1,
+# select_bg the faded green. accent2 is Gruvbox's faded purple.
+_GRUVBOX_LIGHT = _load_base("gruvbox", "light") | {
+    "accent2": "#8f3f71",
 }
 
-# Slate Dark: the real published Nord palette (nordtheme.com) --
-# Polar Night bg/button_bg/entry_bg (nord0/nord2/nord1), Snow Storm fg
-# (nord4), Frost select_bg/highlight_bg (nord8/nord9, two distinct
-# blues), muted_fg/border (nord3).
-_SLATE_DARK = _load_base("slate", "dark") | {
-    # accent2: real Nord Aurora purple (nord15, #B48EAD) -- distinct
-    # hue from the Frost blues above, satisfies the no-repeat-colors
-    # rule without leaving the real published palette.
-    "accent2": "#b48ead",
-}
-# Slate Light: Flexoki's own real base-300/400/500/600 gray ramp
-# (stephango.com/flexoki), landing at nearly the same lightness as the
-# original stone tones but genuinely desaturated -- less tan, more
-# gray. accent2 shares Dark's real Nord purple for a consistent look
-# across the light/dark toggle, same principle the old Solarized
-# pairing used.
-_SLATE_LIGHT = _load_base("slate", "light") | {
-    "accent2": "#b48ead",
-}
-
-# Martin: real Martin Energy Group brand colors, from
-# presentation/meg-theme.css (pulled from martinenergygroup.com's live
-# Elementor global palette) -- not derived from the brand PDF's Pantone
-# CMYK values (naive CMYK->RGB on saturated greens oversaturates).
-# select_bg is the bright primary #62A945 (checked-toggle fill);
-# highlight_bg is the secondary "Dark Green" #4A7637 (text selection/
-# TOC highlight) -- both real, verified MEG brand greens, not invented.
-_MARTIN_LIGHT = _load_base("martin", "light") | {
-    # accent2: martin.css's own light-mode link-color-hover (#3d5f2c) --
-    # a genuinely different shade of the same green (Martin is
-    # deliberately single-hue-family by brand), not equal to select_bg
-    # or highlight_bg.
-    "accent2": "#3d5f2c",
-}
-_MARTIN_DARK = _load_base("martin", "dark") | {
-    "accent2": "#7cc25a",  # martin.css's own dark-mode link-color-hover
-}
-# border (both modes) = accent2's own value, not a neutral gray -- the
-# real WCAG contrast against bg was only 2.24:1 for dark's old neutral
-# border, genuinely weak; accent2 gives 7.47:1 dark / 6.76:1 light,
-# real green presence instead of gray, same already-vetted color.
 
 THEMES = {
-    "light": _with_chrome_cascade(_STANDARD_LIGHT),
     "dark": _with_chrome_cascade(_STANDARD_DARK),
-    "slate_light": _with_chrome_cascade(_SLATE_LIGHT),
-    "slate_dark": _with_chrome_cascade(_SLATE_DARK),
-    "martin_light": _with_chrome_cascade(_MARTIN_LIGHT),
-    "martin_dark": _with_chrome_cascade(_MARTIN_DARK),
+    "gruvbox_light": _with_chrome_cascade(_GRUVBOX_LIGHT),
 }
 
 # Display label -> internal THEMES key. Roster list order below, NOT
-# DEFAULT_THEME above, decides the out-of-box default -- Slate Light
-# sits first here for roster order only.
+# DEFAULT_THEME above, decides the out-of-box default.
 THEME_LABELS = {
-    "Slate Light": "slate_light",
-    "Slate Dark": "slate_dark",
-    # Values are Steph Ango's real published Flexoki palette
-    # (stephango.com/flexoki); display label matches the palette's own
-    # project name.
-    "Flexoki Light": "light",
+    # Flexoki Dark (Steph Ango's published palette, stephango.com/flexoki)
+    # is the default; Gruvbox Light is the light theme.
     "Flexoki Dark": "dark",
-    # Real Martin Energy Group brand colors -- see _MARTIN_LIGHT/
-    # _MARTIN_DARK's own comment for sourcing. Label renamed "Martin" ->
-    # "Basic" (internal martin_light/martin_dark keys, theme_data/
-    # martin.json and every real-color-sourcing comment below
-    # deliberately untouched -- see slate-pdf-editor-development skill's
-    # "Renaming a theme's display name" note on why the internal key
-    # stays put across a label rename).
-    "Basic Light": "martin_light",
-    "Basic Dark": "martin_dark",
+    "Gruvbox Light": "gruvbox_light",
 }
 
 # Kept as plain names too (not just THEMES["light"]/["dark"]) -- several
 # tests already reference these directly, and it's a reasonable stable
 # alias for the two built-in defaults either way.
-LIGHT = THEMES["light"]
+LIGHT = THEMES["gruvbox_light"]
 DARK = THEMES["dark"]
 
 
@@ -250,9 +191,8 @@ def get_palette(name: str) -> dict:
 # own comment), so this is a real explicit table, not derived by
 # splitting the key string.
 _FAMILY_JSON = {
-    "slate_light": ("slate", "light"), "slate_dark": ("slate", "dark"),
-    "light": ("flexoki", "light"), "dark": ("flexoki", "dark"),
-    "martin_light": ("martin", "light"), "martin_dark": ("martin", "dark"),
+    "dark": ("flexoki", "dark"),
+    "gruvbox_light": ("gruvbox", "light"),
 }
 
 # devs-themes is Slate's sibling checkout (see pull_themes.sh's own
@@ -262,8 +202,8 @@ _DEVS_THEMES_PALETTES = Path(__file__).parent.parent / "devs-themes" / "palettes
 
 
 def family_and_mode(theme_name: str) -> tuple:
-    """(family, mode) for a THEMES key, e.g. "martin_dark" ->
-    ("martin", "dark") -- for locating that theme's real source JSON.
+    """(family, mode) for a THEMES key, e.g. "gruvbox_light" ->
+    ("gruvbox", "light") -- for locating that theme's real source JSON.
     Raises KeyError for an unrecognized name rather than guessing."""
     return _FAMILY_JSON[theme_name]
 

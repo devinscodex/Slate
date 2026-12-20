@@ -3,7 +3,7 @@ import theme
 
 def test_get_palette_returns_light_and_dark():
     assert theme.get_palette("dark") == theme.DARK
-    assert theme.get_palette("light") == theme.LIGHT
+    assert theme.get_palette("gruvbox_light") == theme.LIGHT
 
 
 def test_get_palette_falls_back_to_default_for_unknown_name():
@@ -11,7 +11,7 @@ def test_get_palette_falls_back_to_default_for_unknown_name():
 
 
 def test_default_theme_is_basic_dark():
-    assert theme.DEFAULT_THEME == "martin_dark"
+    assert theme.DEFAULT_THEME == "dark"
 
 
 def test_all_themes_have_the_same_keys():
@@ -30,82 +30,11 @@ def test_every_theme_label_maps_to_a_real_theme():
         assert name in theme.THEMES, label
 
 
-def test_roster_is_exactly_six_themes():
-    """The theme roster has gone through several rounds of consolidation
-    and renaming. It started as 5 families (10 variants: Dark/Light,
-    Gruvbox, Solarized, Inkbone, Flexoki-as-Standard), was cut down to
-    Dark/Light + Solarized Light/Dark + Inkbone Light/Dark, then
-    Solarized was further trimmed to a single dark-only variant.
-
-    The roster later grew as Boneink and Mosscairn3 were added as
-    candidates; Mosscairn3 was renamed to Mosscairn, and Solarized and
-    Inkbone were both retired since their ground was covered by
-    Mosscairn Dark and Boneink respectively. Inkrain was added dark-only
-    at first and then given a designed light half. Boneink and Inkrain,
-    which had briefly existed as two separate families, were merged into
-    one under the Inkrain name: Boneink's light half survives inside
-    Inkrain, Inkrain's own sampled dark half replaces Boneink's jade-dark,
-    and Inkrain's short-lived newsprint light was retired.
-
-    Both surviving custom families were then renamed a final time
-    (Mosscairn -> Slate, Inkrain -> Bonepaper), and Standard's display
-    label was renamed to Flexoki since it always carried Flexoki's
-    published values directly. Final roster at that point: Flexoki/
-    Bonepaper/Slate, light/dark each, 6 total -- 3 core families.
-
-    MEG (light/dark) was then added: verified Martin Energy Group brand
-    colors (see theme.py's own _MARTIN_LIGHT/_MARTIN_DARK comment for
-    full sourcing), named "MEG" rather than "Martin" to avoid colliding
-    with an unrelated company of the same bare name. Standard's own
-    display label was reverted from a brief "Kepano" rename back to
-    "Flexoki", its original source name. The MEG family itself was later
-    renamed several times (MEG -> Anthracite -> Gridpaper -> Graphpaper
-    -> Martin), with the original name-collision concern re-evaluated
-    and the Martin name confirmed anyway. Values stayed unchanged through
-    every rename.
-
-    Gotham (an Alacritty theme, dark-only) was added and removed in the
-    same pass -- roster stays at 8 (see theme.py's own THEME_LABELS
-    comment for the full add/remove note).
-
-    Martin's display label was later renamed "Basic" (values, internal
-    martin_light/martin_dark keys unchanged -- see theme.py's own
-    THEME_LABELS comment); Basic Dark also became DEFAULT_THEME."""
-    assert set(theme.THEMES.keys()) == {
-        "light", "dark",
-        "slate_light", "slate_dark",
-                "martin_light", "martin_dark",
-    }
-    for gone in ("flexoki_dark", "flexoki_light", "gruvbox_dark", "gruvbox_light",
-                 "solarized_light", "solarized", "mosscairn3_light", "mosscairn3_dark",
-                 "inkbone_light", "inkbone_dark", "boneink_light", "boneink_dark",
-                 "mosscairn_light", "mosscairn_dark", "inkrain_light", "inkrain_dark",
-                 "meg_light", "meg_dark", "anthracite_light", "anthracite_dark",
-                 "gridpaper_light", "gridpaper_dark", "graphpaper_light", "graphpaper_dark",
-                 "ossuary_light", "ossuary_dark", "gotham_dark"):
-        assert gone not in theme.THEMES, gone
-    for gone_label in ("Gruvbox Dark", "Gruvbox Light",
-                        "Solarized Light", "Solarized Dark", "Solarized",
-                        "Mosscairn3 Light", "Mosscairn3 Dark",
-                        "Inkbone Light", "Inkbone Dark",
-                        "Boneink Light", "Boneink Dark",
-                        "Mosscairn Light", "Mosscairn Dark",
-                        "Inkrain Light", "Inkrain Dark",
-                        "Kepano Light", "Kepano Dark",
-                        "MEG Light", "MEG Dark",
-                        "Anthracite Light", "Anthracite Dark",
-                        "Gridpaper Light", "Gridpaper Dark",
-                        "Graphpaper Light", "Graphpaper Dark",
-                        "Ossuary Light", "Ossuary Dark",
-                        "Martin Light", "Martin Dark"):
-        assert gone_label not in theme.THEME_LABELS, gone_label
-    assert theme.THEME_LABELS["Basic Light"] == "martin_light"
-    assert theme.THEME_LABELS["Basic Dark"] == "martin_dark"
-    # The bare "Light"/"Dark" labels were themselves retired the same day
-    # Standard's display name became "Flexoki" -- those two strings now
-    # only exist as internal THEMES keys, never as a THEME_LABELS key.
-    assert "Light" not in theme.THEME_LABELS
-    assert "Dark" not in theme.THEME_LABELS
+def test_roster_is_flexoki_dark_and_gruvbox_light_only():
+    """Two themes: Flexoki Dark (default) and Gruvbox Light."""
+    assert set(theme.THEMES.keys()) == {"dark", "gruvbox_light"}
+    assert theme.THEME_LABELS == {"Flexoki Dark": "dark", "Gruvbox Light": "gruvbox_light"}
+    assert theme.DEFAULT_THEME == "dark"
 
 
 def test_standard_light_dark_carry_flexokis_real_values():
@@ -121,9 +50,9 @@ def test_standard_light_dark_carry_flexokis_real_values():
     light bg/button_bg and dark fg are the stock stephango.com
     paper/base-50/base-200 values."""
     assert theme.THEMES["dark"]["fg"] == "#cecdc3"  # base-200, Flexoki's dark text
-    assert theme.THEMES["light"]["bg"] == "#fffcf0"  # paper
-    assert theme.THEMES["light"]["button_bg"] == "#f2f0e5"  # base-50
-    assert theme.THEMES["light"]["fg"] == "#100f0f"
+    assert theme.THEMES["gruvbox_light"]["bg"] == "#f2e5bc"  # light0 soft
+    assert theme.THEMES["gruvbox_light"]["button_bg"] == "#ebdbb2"  # light1
+    assert theme.THEMES["gruvbox_light"]["fg"] == "#3c3836"  # dark1
 
 
 def test_standard_dark_reverted_to_real_flexoki_spec_2026_07_30():
@@ -157,8 +86,8 @@ def test_standard_uses_real_flexoki_teal_not_the_shared_house_green():
     against from the start, not blue vs. teal."""
     assert theme.THEMES["dark"]["select_bg"] == "#3aa99f"
     assert theme.THEMES["dark"]["highlight_bg"] == "#3aa99f"
-    assert theme.THEMES["light"]["select_bg"] == "#24837b"
-    assert theme.THEMES["light"]["highlight_bg"] == "#24837b"
+    assert theme.THEMES["gruvbox_light"]["select_bg"] == "#6c782e"
+    assert theme.THEMES["gruvbox_light"]["highlight_bg"] == "#6c782e"
 
 
 def test_every_theme_accent_is_minimal_pure_accent_lives_in_selection_roles_only():
@@ -190,9 +119,8 @@ def test_named_theme_palettes_are_real_and_distinct():
     strict superset (still catches a genuine copy-paste accident:
     identical bg AND identical accent) and stays correct if a future
     theme ever deliberately shares bones again."""
-    assert theme.THEMES["slate_dark"]["is_dark"] is True
     assert theme.THEMES["dark"]["is_dark"] is True
-    assert theme.THEMES["light"]["is_dark"] is False
+    assert theme.THEMES["gruvbox_light"]["is_dark"] is False
 
     all_pairs = [(p["bg"], p["select_bg"]) for p in theme.THEMES.values()]
     assert len(all_pairs) == len(set(all_pairs))  # every theme is genuinely distinguishable
@@ -286,24 +214,12 @@ def test_lerp_toward_fg_computes_a_real_fractional_step():
     assert theme._lerp_toward_fg("#000000", "#ffffff", 0.5) == "#808080"
 
 
-def test_slate_dark_matches_the_real_official_nord_palette():
-    """Slate Dark was rebuilt on the real published Nord palette
-    (nordtheme.com) -- Polar Night bg/button_bg/entry_bg (nord0/nord2/
-    nord1), Snow Storm fg (nord4), Frost select_bg/highlight_bg (nord8/
-    nord9, two distinct blues so the two roles don't collide), Polar
-    Night nord3 for muted_fg/border. Checked against the real published
-    hex values, not re-derived or approximated.
-
-    Previously built on Solarized/Solarized-Osaka neutrals with a moss
-    accent (that lineage is gone now, not just re-hued) -- see git
-    history for the prior Solarized-fidelity version of this test if
-    that lineage is ever needed again."""
-    dark = theme.THEMES["slate_dark"]
-    assert dark["bg"] == "#2e3440"  # Nord0 (Polar Night)
-    assert dark["button_bg"] == "#434c5e"  # Nord2
-    assert dark["entry_bg"] == "#3b4252"  # Nord1
-    assert dark["fg"] == "#d8dee9"  # Nord4 (Snow Storm)
-    assert dark["muted_fg"] == "#4c566a"  # Nord3
-    assert dark["select_bg"] == "#88c0d0"  # Nord8 (Frost)
-    assert dark["highlight_bg"] == "#81a1c1"  # Nord9 (Frost) -- distinct from select_bg
-    assert dark["accent2"] == "#b48ead"  # Nord15 (Aurora purple)
+def test_dark_matches_the_real_flexoki_dark_palette():
+    dark = theme.THEMES["dark"]
+    assert dark["bg"] == "#1c1b1a"  # base-950
+    assert dark["button_bg"] == "#282726"  # base-900
+    assert dark["entry_bg"] == "#100f0f"
+    assert dark["fg"] == "#cecdc3"  # base-200
+    assert dark["muted_fg"] == "#878580"
+    assert dark["select_bg"] == "#3aa99f"
+    assert dark["accent2"] == "#8b7ec8"

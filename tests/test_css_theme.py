@@ -127,7 +127,7 @@ def test_comments_are_stripped_before_parsing(tmp_path):
     reason="Runestone vault not present on this machine -- dev-only consistency check",
 )
 @pytest.mark.parametrize("filename,dark_key,light_key", [
-    ("slate.css", "slate_dark", "slate_light"),
+    ("slate.css", "dark", "gruvbox_light"),
 ])
 def test_shipped_theme_dicts_match_the_real_current_css_file(filename, dark_key, light_key):
     """The real point of this whole module: theme.py's hand-tuned dicts
@@ -142,7 +142,7 @@ def test_shipped_theme_dicts_match_the_real_current_css_file(filename, dark_key,
     shipped_light = theme.THEMES[light_key]
     # entry_bg has no real CSS property to read (Slate invented that
     # distinction for its own Entry widgets) -- css_theme.py defaults it
-    # to bg, but Solarized-derived families (Slate Dark included)
+    # to bg, but Solarized-derived families (Flexoki Dark included)
     # deliberately give it button_bg's tone instead, a real pre-existing
     # per-family choice, not drift. Excluded from this check on purpose,
     # not silently -- everything else the CSS file CAN define still
@@ -155,16 +155,16 @@ def test_shipped_theme_dicts_match_the_real_current_css_file(filename, dark_key,
     # that fix yet, a real pending sync gap, not drift on Slate's side.
     if dark_key == "bonepaper_dark":
         skip_keys.add("button_bg")
-    # Slate Dark was rebuilt entirely on the real Nord palette (see
+    # Flexoki Dark was rebuilt entirely on the real Nord palette (see
     # theme.py's own _SLATE_DARK comment) -- a deliberate new identity,
     # not a re-hue of what slate.css already defines, so its whole dark
     # block is expected to diverge from this CSS snapshot until/unless
-    # slate.css itself gets migrated to Nord too. Slate Light's bg/
+    # slate.css itself gets migrated to Nord too. Gruvbox Light's bg/
     # button_bg moved independently (real Flexoki gray ramp, less tan)
     # -- same kind of deliberate one-sided change, smaller scope.
     dark_skip_keys = set(skip_keys)
     light_skip_keys = set(skip_keys)
-    if dark_key == "slate_dark":
+    if dark_key == "dark":
         dark_skip_keys |= set(parsed["dark"])  # skip the whole block
         light_skip_keys |= {"bg", "button_bg", "canvas_bg"}
     for key in parsed["dark"]:
