@@ -945,6 +945,7 @@ def test_search_highlights_use_theme_colors_not_hardcoded_yellow_red(tmp_path):
     root = tk.Tk()
     app = slate.SlateApp(root, path)
     try:
+        app.colorize_pages = False  # page outlines would add rectangle outlines this test counts
         app.theme_name.set("martin_dark")
         app._apply_theme()
         app._show_find_bar()
@@ -4144,15 +4145,14 @@ def test_configure_event_debounces_the_width_check(tmp_path):
         root.destroy()
 
 
-def test_colorize_pages_defaults_off(tmp_path):
-    """Real document content was destroyed by the theme-tint flatten
-    on more than one occasion (a categorical diagram's legend, then a
-    blue/orange comparison) -- flipped from opt-out to opt-in so a
-    color-coded document isn't silently wrecked by default."""
+def test_colorize_pages_defaults_on_for_full_dark_mode(tmp_path):
+    """Dark pages are the default (full dark mode). The theme-tint flatten
+    can wreck color-coded documents (a categorical legend, a blue/orange
+    comparison), so View > Colorize pages to theme turns it off."""
     root, app = _make_app(tmp_path)
     try:
-        assert app.colorize_pages is False
-        assert app.colorize_pages_var.get() is False
+        assert app.colorize_pages is True
+        assert app.colorize_pages_var.get() is True
     finally:
         app.doc.close()
         root.destroy()
@@ -4194,6 +4194,9 @@ def test_colorized_pages_get_an_outline_so_page_edges_stay_visible(tmp_path):
 
     root, app = _make_app(tmp_path)
     try:
+        app.colorize_pages = False
+        app._page_cache.invalidate_all()
+        app.render()
         assert not app.canvas.find_withtag("page_outline")
         app.colorize_pages = True
         app._page_cache.invalidate_all()
@@ -4476,6 +4479,42 @@ def test_panel_blocks_reorder_when_redactions_pending_and_declined(tmp_path, mon
         app._panel_move([0], 3)
         assert _page_texts(app.doc) == [f"page-{i}" for i in range(5)]
         assert app._pending_redactions
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_clicking_a_page_in_the_viewer_selects_it_in_the_panel(tmp_path):
+    from types import SimpleNamespace
+    root, app = _make_labeled_app(tmp_path, n=6)
+    try:
+        app.panel_tab.set("pages")
+        app._show_panel_tab()
+        app._set_pages_per_row("3")
+        root.update()
+        x0, y0, _x1, _y1 = app._layout.rect_of(4)
+        app._on_press(SimpleNamespace(x=int(x0) + 30, y=int(y0 - app.canvas.canvasy(0)) + 30))
+        root.update()
+        assert app.viewer.page_num == 4
+        assert app.pages_panel.current == 4
+        assert app.page_entry_var.get() == "5"
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_tool_buttons_follow_mode_and_pages_per_row_pins_columns(tmp_path):
+    root, app = _make_labeled_app(tmp_path)
+    try:
+        app._choose_tool("annotate:highlight")
+        assert app.mode == "annotate:highlight" and app.tool_var.get() == "annotate:highlight"
+        app._set_mode("view")
+        assert app.tool_var.get() == "view"
+        app._set_pages_per_row("3")
+        assert app.num_columns == 3 and app._columns_pinned is True
+        app._set_pages_per_row("auto")
+        assert app._columns_pinned is False
+        assert app.zoom_label.cget("text").endswith("%")
     finally:
         app.doc.close()
         root.destroy()

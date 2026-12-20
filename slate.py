@@ -2388,8 +2388,74 @@ class SlateApp:
                 pass  # no real scrollregion yet (e.g. nothing open) -- nothing to scroll
         self._autoscroll_after_id = self.root.after(30, self._autoscroll_tick)
 
+    def _choose_tool(self, mode):
+        """Toolbar tool click: text editing keeps its passphrase gate."""
+        if mode == "textedit":
+            self._start_textedit_mode()
+        else:
+            self._set_mode(mode)
+        self.tool_var.set(self.mode if self.mode in self._TOOL_MODES else "")
+
+    _TOOL_MODES = {
+        "view", "annotate:highlight", "annotate:freetext", "annotate:rect",
+        "textedit", "forms", "annotate:stamp", "redact",
+    }
+
+    def _show_pages_per_row_menu(self):
+        """Pages per row: Auto follows the window width; a number pins it."""
+        if self.viewer is None:
+            return
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Pages per row", state="disabled")
+        self._cols_choice = tk.StringVar(value="auto" if not self._columns_pinned else str(self.num_columns))
+        for label, value in (("Auto", "auto"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("6", "6")):
+            menu.add_radiobutton(
+                label=label, value=value, variable=self._cols_choice,
+                command=lambda v=value: self._set_pages_per_row(v),
+            )
+        menu.tk_popup(self.cols_btn.winfo_rootx(), self.cols_btn.winfo_rooty() + self.cols_btn.winfo_height())
+
+    def _set_pages_per_row(self, value):
+        if value == "auto":
+            self._columns_pinned = False
+            self._apply_width_based_side_by_side()
+        else:
+            self.columns_entry_var.set(value)
+            self._on_columns_entry()
+
+    def _show_more_menu(self):
+        """Overflow menu: the document-level actions that don't earn a
+        toolbar slot."""
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_checkbutton(
+            label="Use dark pages", variable=self.colorize_pages_var, command=self._on_colorize_toggle
+        )
+        menu.add_separator()
+        for label, cmd in (
+            ("Fit width", self.fit_width),
+            ("Find...", self._show_find_bar),
+            ("Scan for sensitive content...", self.do_scan_document),
+            ("Recognize text (OCR)...", self.do_ocr),
+            ("Generate bookmarks...", self.do_generate_bookmarks),
+        ):
+            menu.add_command(label=label, command=cmd)
+        menu.add_separator()
+        for label, cmd in (
+            ("Merge PDFs...", self.do_merge),
+            ("Split into pages...", self.do_split),
+            ("Encrypt...", self.do_encrypt),
+            ("Print...", self.do_print),
+        ):
+            menu.add_command(label=label, command=cmd)
+        menu.add_separator()
+        menu.add_command(label="Settings...", command=self._show_settings)
+        btn = self.root.winfo_pointerxy()
+        menu.tk_popup(btn[0], btn[1])
+
     def _set_mode(self, mode):
         self.mode = mode
+        if hasattr(self, "tool_var"):
+            self.tool_var.set(mode if mode in self._TOOL_MODES else "")
         if hasattr(self, "canvas"):
             self.canvas.config(cursor=self._cursor_for_mode(mode))
         if not hasattr(self, "mode_label"):
@@ -2672,30 +2738,33 @@ class SlateApp:
         )
         toc_toggle_btn.pack(side=tk.LEFT, padx=(0, 12))
         self._wire_toggle_button_contrast(toc_toggle_btn, self.toc_visible)
-        tk.Label(toolbar_left, text="Columns:").pack(side=tk.LEFT, padx=(0, 4))
-
-        def _toolbar_columns_dec():
-            self._columns_pinned = True
-            self.num_columns = max(1, self.num_columns - 1)
-            self.fit_width()
-
-        def _toolbar_columns_inc():
-            self._columns_pinned = True
-            self.num_columns = min(6, self.num_columns + 1)
-            self.fit_width()
-
-        tk.Button(toolbar_left, text="-", width=2, command=_toolbar_columns_dec).pack(side=tk.LEFT)
-        # Real, editable count, not a read-only label -- Enter applies a
-        # typed value directly (same "type a number, Enter jumps/applies"
-        # convention as the page-number box in toolbar_center). Synced
-        # to self.num_columns on every render() (see its own tail), same
-        # place page_entry_var/page_total_label already refresh from.
+        # Tool buttons: one-click access to the modes the Edit menu holds.
+        # self.tool_var mirrors self.mode (see _set_mode), so the active
+        # tool reads as pressed.
+        self.tool_var = tk.StringVar(value="view")
+        tool_row = tk.Frame(toolbar_left)
+        tool_row.pack(side=tk.LEFT)
+        for label, mode in (
+            ("Select", "view"),
+            ("Highlight", "annotate:highlight"),
+            ("Note", "annotate:freetext"),
+            ("Draw", "annotate:rect"),
+            ("Edit text", "textedit"),
+            ("Fill form", "forms"),
+            ("Stamp", "annotate:stamp"),
+            ("Redact", "redact"),
+        ):
+            btn = tk.Radiobutton(
+                tool_row, text=label, value=mode, variable=self.tool_var,
+                command=lambda m=mode: self._choose_tool(m), indicatoron=False,
+                relief=tk.FLAT, overrelief=tk.RAISED, padx=4, pady=3,
+                selectcolor=theme.get_palette(self.theme_name.get())["select_bg"],
+            )
+            btn.pack(side=tk.LEFT, padx=1)
+            self._wire_toggle_button_contrast(btn, self.tool_var, value=mode)
+        # The typed-count entry became the Pages per row menu; the var and
+        # _on_columns_entry stay as the single place a column count is set.
         self.columns_entry_var = tk.StringVar(value=str(self.num_columns))
-        columns_entry = tk.Entry(toolbar_left, textvariable=self.columns_entry_var, width=3, justify="center")
-        columns_entry.pack(side=tk.LEFT, padx=2)
-        columns_entry.bind("<Return>", self._on_columns_entry)
-        tk.Button(toolbar_left, text="+", width=2, command=_toolbar_columns_inc).pack(side=tk.LEFT, padx=(0, 12))
-        tk.Button(toolbar_left, text="Fit Width", command=self.fit_width).pack(side=tk.LEFT)
         # See _set_mode below: only packs itself into the toolbar for a
         # non-view mode, unpacking (not just blanking text) back to
         # view, so the common case shows nothing here at all.
@@ -2724,6 +2793,14 @@ class SlateApp:
 
         toolbar_right = tk.Frame(toolbar)
         toolbar_right.grid(row=0, column=2, sticky="e")
+        more_btn = tk.Button(toolbar_right, text="...", width=3, command=self._show_more_menu)
+        more_btn.pack(side=tk.RIGHT, padx=(4, 6))
+        tk.Button(toolbar_right, text="+", width=2, command=self.zoom_in).pack(side=tk.RIGHT)
+        self.zoom_label = tk.Label(toolbar_right, text="", width=5)
+        self.zoom_label.pack(side=tk.RIGHT)
+        tk.Button(toolbar_right, text="-", width=2, command=self.zoom_out).pack(side=tk.RIGHT)
+        self.cols_btn = tk.Button(toolbar_right, text="Per row", command=self._show_pages_per_row_menu)
+        self.cols_btn.pack(side=tk.RIGHT, padx=6)
         self.status = tk.Label(toolbar_right, text="")
         self.status.pack(side=tk.RIGHT, padx=8)
 
@@ -3775,10 +3852,8 @@ class SlateApp:
         pending_here = sum(1 for p, _ in self._pending_redactions if p == self.viewer.page_num)
         # Page number moved to the centered Foxit-style box -- status
         # now carries only zoom/pending-redaction.
-        self.status.config(
-            text=f"zoom {self.viewer.zoom:.2f}x"
-            + (f"  ({pending_here} pending redaction)" if pending_here else "")
-        )
+        self.status.config(text=f"({pending_here} pending redaction)" if pending_here else "")
+        self.zoom_label.config(text=f"{round(self.viewer.zoom * 100)}%")
         self.page_entry_var.set(str(self.viewer.page_num + 1))
         self._sync_pages_panel()
         self.page_total_label.config(text=f"of {self.viewer.page_count}")
@@ -4578,6 +4653,12 @@ class SlateApp:
                 return
         else:
             page_num = self.viewer.page_num
+        if page_num != self.viewer.page_num:
+            # A click on a page makes it the current page: the page box,
+            # the thumbnail strip and the viewer's page border follow.
+            self.viewer.goto(page_num)
+            self.page_entry_var.set(str(page_num + 1))
+            self._sync_pages_panel()
         self._drag_page = page_num
         # Keep a persistent reference for the whole gesture (same
         # weak-ref gotcha as render()'s self.page comment above) -- a

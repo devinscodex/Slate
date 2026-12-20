@@ -19,7 +19,7 @@ DEFAULTS = {
     "zoom": None,
     "continuous_scroll": True,
     "side_by_side": False,
-    "colorize_pages": False,
+    "colorize_pages": True,
     "crop_to_content": False,
     "toc_visible": True,
     "panel_tab": "pages",
