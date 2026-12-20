@@ -1060,13 +1060,23 @@ class SlateApp:
         m.add_cascade(label="Edit", menu=self.editm)
         m.add_cascade(label="View", menu=self.viewm)
         m.add_cascade(label="Convert", menu=self.convertm)
+        # Darkline groups every outline command under Bookmarks.
+        bm = self.bookmarksm = tk.Menu(m, tearoff=0)
+        bm.add_command(label="Show outline", command=self._show_outline_tab)
+        bm.add_command(label="Generate bookmarks...", command=self.do_generate_bookmarks)
+        m.add_cascade(label="Bookmarks", menu=bm)
         m.add_separator()
         m.add_command(label="All commands...", command=self.show_command_palette, accelerator="Ctrl+Shift+P")
         m.add_command(label="Settings...", command=self._show_settings, accelerator="F12")
         m.add_command(label="Keyboard shortcuts", command=self.show_shortcuts)
+        m.add_command(label="Check for updates", command=lambda: self._check_for_updates(False))
         m.add_command(label="About Slate...", command=self._show_about)
         m.add_separator()
         m.add_command(label="Exit", command=self.root.quit, accelerator="Ctrl+Q")
+
+    def _show_outline_tab(self):
+        self.panel_tab.set("outline")
+        self._pick_panel_tab()
 
     def _popup_colors(self):
         c = theme.get_palette(self.theme_name.get())

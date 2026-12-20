@@ -4592,3 +4592,45 @@ def test_ctrl_wheel_zoom_is_smooth_and_auto_columns_follow_it(tmp_path):
     finally:
         app.doc.close()
         root.destroy()
+
+
+def test_opening_a_submenu_keeps_the_parent_menu_hoverable(tmp_path):
+    """Regression: a submenu in its own toplevel took the grab, so the parent
+    rows stopped receiving hover once any cascade (Open recent, File...) had
+    opened. A submenu must be a child of its parent popup and not grab."""
+    import popup
+    root, app = _make_app(tmp_path)
+    try:
+        app.show_main_menu()
+        root.update()
+        parent = popup.Popup.chain[0]
+        rows = [w for w in parent.body.winfo_children() if isinstance(w, tk.Frame) and w.cget("cursor") == "hand2"]
+        cascade_rows = [r for r in rows if r.winfo_children()[-1].cget("text") == "\u203a"]
+        assert cascade_rows, "main menu should have submenus"
+        cascade_rows[0].winfo_children()[1].event_generate("<Enter>")
+        root.update()
+        child = parent.child
+        assert child is not None
+        assert child.master is parent          # inside the parent's grab tree
+        assert child.parent_popup is parent
+        # the parent still reacts to hover on a later row
+        later = rows[-1]
+        later.winfo_children()[1].event_generate("<Enter>")
+        root.update()
+        assert parent.child is None            # a plain row closes the open submenu
+        popup.Popup.close_all()
+    finally:
+        app.doc.close()
+        root.destroy()
+
+
+def test_main_menu_has_bookmarks_and_update_check(tmp_path):
+    import popup
+    root, app = _make_app(tmp_path)
+    try:
+        labels = [r[1] for r in popup.menu_rows(app.main_menu)]
+        for want in ("Bookmarks", "Check for updates", "Settings...", "Keyboard shortcuts"):
+            assert want in labels
+    finally:
+        app.doc.close()
+        root.destroy()

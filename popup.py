@@ -83,7 +83,11 @@ class Popup(tk.Toplevel):
     chain = []  # open popups, outermost first
 
     def __init__(self, root, colors, x, y, parent=None):
-        super().__init__(root)
+        # A submenu is a child of its parent popup, so the parent's grab covers
+        # it. With a separate toplevel the grab stayed on the submenu and the
+        # rows of the parent stopped hovering once any submenu had opened.
+        self.app = parent.app if parent is not None else root
+        super().__init__(parent if parent is not None else root)
         self.withdraw()
         self.overrideredirect(True)
         self._colors = colors
@@ -107,6 +111,8 @@ class Popup(tk.Toplevel):
         self.lift()
         Popup.chain.append(self)
         self.bind("<ButtonPress-1>", self._on_press, add="+")
+        if self.parent_popup is not None:
+            return  # the root popup holds the grab for the whole chain
         try:
             self.focus_force()
             self.grab_set()
@@ -144,7 +150,7 @@ class Popup(tk.Toplevel):
             self.destroy()
         except tk.TclError:
             pass
-        if Popup.chain:
+        if Popup.chain and Popup.chain[-1].parent_popup is None:
             try:
                 Popup.chain[-1].grab_set()
             except tk.TclError:
@@ -205,7 +211,7 @@ class MenuPopup(Popup):
         self.close_child()
         x = self.winfo_rootx() + self.winfo_width() - 2
         y = row.winfo_rooty() - 4
-        self.child = MenuPopup(self.master, self._colors, sub, x, y, self._run, parent=self)
+        self.child = MenuPopup(self.app, self._colors, sub, x, y, self._run, parent=self)
         self.child.show()
 
     def _click(self, kind, sub, index, row):
@@ -214,7 +220,7 @@ class MenuPopup(Popup):
             return
         menu = self._menu
         Popup.close_all()
-        self.master.after(15, lambda: self._run(menu, index))
+        self.app.after(15, lambda: self._run(menu, index))
 
 
 class PanelPopup(Popup):
